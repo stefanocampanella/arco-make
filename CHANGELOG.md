@@ -6,6 +6,22 @@ commands and their options, the layout of outputs, and the commit metadata that 
 that break: 1.0.0 will declare it stable, once a production dataset has been made with it. A version that
 changes what an unchanged recipe writes says so here.
 
+## 0.2.2 (2026-12-01)
+
+The climatology's copy into its output, after a production run lost its computing to one upload (pull
+request #29; logbook, 1 Dec). What an unchanged recipe writes does not change, nor does its fingerprint.
+Its image is `oras://ghcr.io/stefanocampanella/arco-make:v0.2.2`.
+
+- **The copy uploads as many stored units at once as end in time.** Its threads were bounded by memory
+  only: 14 uploads of 1.5 GiB shards shared the link and one outlasted icechunk's bound on an attempt
+  (10 min). They are now bounded by the upload too, from the new settings `ARCOMAKE_UPLOAD_RATE` (bytes per
+  second, all uploads together; default 20 MB/s) and `ARCOMAKE_UPLOAD_MARGIN` (default 2).
+- **The copy writes in pieces, each retried.** Each variable is written in pieces along time, one round of
+  uploads each, in one commit as before; a piece that fails with a transient error is written again, as
+  the recipe's new `[retries]` table says (as a download's; left out of the fingerprint). A recipe that
+  sets it does not load in 0.2.1.
+- **The copy logs its progress** after each piece: what is copied and the time left.
+
 ## 0.2.1 (2026-11-28)
 
 Fixes from the first weeks of a production download (pull request #27; logbook, 28 Nov). What an
