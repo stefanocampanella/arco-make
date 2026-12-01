@@ -52,8 +52,9 @@ STREAM_TIMEOUT = 5
 # for an answer, and one to a server that never answers waits forever. Only for repositories
 # opened to read (`open_repository`): an upload's answer begins once its body is sent, so a read
 # timeout cut every try of a 1.6 GB shard (logbook, 21 Nov). Repositories opened to write (their
-# runs read too) bound each attempt instead, long enough for any upload of a shard. They apply
-# only to a storage that has served no request yet (see `_settings`).
+# runs read too) bound each attempt instead, long enough for an upload of a shard while few
+# upload at once (the climatology's copy: `staging._copy_threads`). They apply only to a storage
+# that has served no request yet (see `_settings`).
 CONNECT_TIMEOUT_MS = 10_000
 READ_TIMEOUT_MS = 5_000
 WRITE_ATTEMPT_TIMEOUT_MS = 600_000

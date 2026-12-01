@@ -55,6 +55,21 @@ def parse_memory(value: str) -> int:
   return amount
 
 
+def parse_rate(value: str) -> int:
+  """A rate in bytes per second, written as an amount ("20MB", "2e7"), in bytes.
+
+  Raises:
+    ValueError: if `value` is not a positive amount.
+  """
+  try:
+    amount = parse_bytes(value)
+  except (ValueError, TypeError):
+    amount = 0
+  if amount <= 0:
+    raise ValueError("not a rate in bytes per second (e.g. 20MB)")
+  return amount
+
+
 class SettingsError(Exception):
   """Invalid settings; the message names the variables, never their values."""
 
@@ -113,6 +128,13 @@ class ArcoMakeSettings(BaseSettings):
   eccodes_samples_path: str | None = Field(default=None, validation_alias="ECCODES_SAMPLES_PATH")
   # The memory budget of every command (`chunk_plan.detect_budget`), e.g. "100GB".
   arcomake_memory_limit: str | None = Field(default=None, validation_alias="ARCOMAKE_MEMORY_LIMIT")
+  # The upload the climatology's copy plans for (`staging.detect_upload`): the rate to the
+  # output's storage in bytes per second, all uploads together (e.g. "20MB"), and how many times
+  # longer than that rate gives an upload may take within icechunk's bound on an attempt.
+  arcomake_upload_rate: int | None = Field(default=None, validation_alias="ARCOMAKE_UPLOAD_RATE")
+  arcomake_upload_margin: float | None = Field(
+    default=None, ge=1, validation_alias="ARCOMAKE_UPLOAD_MARGIN"
+  )
 
   @field_validator("arcomake_memory_limit")
   @classmethod
@@ -120,6 +142,11 @@ class ArcoMakeSettings(BaseSettings):
     if value is not None:
       parse_memory(value)
     return value
+
+  @field_validator("arcomake_upload_rate", mode="before")
+  @classmethod
+  def _rate(cls, value: object) -> object:
+    return parse_rate(value) if isinstance(value, str) else value
 
   @field_validator("tmpdir")
   @classmethod

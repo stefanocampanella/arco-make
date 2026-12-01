@@ -461,6 +461,9 @@ def test_copy_threads_count_the_chunks_a_task_reads(monkeypatch):
   # Room for 2 tasks holding the store's chunks (5 holding the stored units of 300).
   budget = Budget(int(2.5 * COPIES * whole / 0.8), 32)
   monkeypatch.setattr(climatology.staging, "detect_budget", lambda: budget)
+  monkeypatch.setattr(
+    climatology.staging, "detect_upload", lambda: climatology.staging.Upload(10**12, 1.0)
+  )
   with TempDirectoryRegistry():
     stage = climatology.staging.stage({"g": ds.chunk()}, save, "time")
   assert stage.threads == 2
@@ -474,11 +477,31 @@ def test_copy_threads_hold_their_units():
 
   shard = 8 * 49 * 721 * 1440 * 4  # 1.6 GB
   budget = Budget(110 * 2**30, 32)
-  threads = climatology.staging._copy_threads([shard], budget)
+  fast = climatology.staging.Upload(10**12, 1.0)  # memory decides
+  threads = climatology.staging._copy_threads([shard], budget, fast)
   assert threads is not None and 1 <= threads < 32
   assert threads * COPIES * shard <= budget.usable
-  assert climatology.staging._copy_threads([2**20], budget) is None  # small units: all of Dask's
-  assert climatology.staging._copy_threads([budget.usable], budget) == 1
+  # Small units: all of Dask's.
+  assert climatology.staging._copy_threads([2**20], budget, fast) is None
+  assert climatology.staging._copy_threads([budget.usable], budget, fast) == 1
+
+
+def test_copy_threads_upload_their_units_in_time():
+  """The copy's uploads share the link: as many at once as end within icechunk's bound on an
+  attempt at the upload's rate, with its margin (14 shards of 1.6 GB at once all outlasted it,
+  logbook 1 Dec), at least one, whatever the memory allows."""
+  from arcomake import climatology, icechunk_utils
+  from arcomake.chunk_plan import Budget
+
+  shard = 8 * 50 * 720 * 1440 * 4  # 1.66 GB
+  budget = Budget(110 * 2**30, 32)
+  upload = climatology.staging.Upload(20_000_000, 2.0)
+  seconds = icechunk_utils.WRITE_ATTEMPT_TIMEOUT_MS / 1000
+  assert upload.in_flight == 20_000_000 * seconds / 2
+  threads = climatology.staging._copy_threads([shard], budget, upload)
+  assert threads == upload.in_flight // shard == 3
+  slow = climatology.staging.Upload(1_000_000, 4.0)
+  assert climatology.staging._copy_threads([shard], budget, slow) == 1
 
 
 def test_recipe_dates_in_utc_are_stamps_of_the_time_axis():

@@ -23,6 +23,8 @@ SETTINGS = [
   "COPERNICUSMARINE_SERVICE_PASSWORD",
   "COPERNICUSMARINE_MAX_POOL_CONNECTIONS",
   "ARCOMAKE_MEMORY_LIMIT",
+  "ARCOMAKE_UPLOAD_RATE",
+  "ARCOMAKE_UPLOAD_MARGIN",
   "DASK_ARCOMAKE_TEST",
 ]
 
@@ -92,6 +94,34 @@ def test_memory_limit_is_an_amount_of_memory(rc, monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("ARCOMAKE_MEMORY_LIMIT", raising=False)
     rc(f"ARCOMAKE_MEMORY_LIMIT={bad}\n")
     with pytest.raises(settings.SettingsError, match="ARCOMAKE_MEMORY_LIMIT"):
+      settings.load()
+
+
+def test_upload_settings_reach_the_climatology_copy(rc, monkeypatch: pytest.MonkeyPatch):
+  """`ARCOMAKE_UPLOAD_RATE` (an amount per second) and `ARCOMAKE_UPLOAD_MARGIN` (at least 1)
+  from the file reach the environment, where the climatology's copy reads them
+  (`staging.detect_upload`); unset, the defaults apply; other values are refused."""
+  from arcomake.climatology import staging
+
+  rc("")
+  settings.load()
+  assert staging.detect_upload() == staging.Upload(
+    staging.UPLOAD_RATE, staging.UPLOAD_MARGIN, "default"
+  )
+  rc("ARCOMAKE_UPLOAD_RATE=20MB\nARCOMAKE_UPLOAD_MARGIN=3\n")
+  assert settings.load() == ["ARCOMAKE_UPLOAD_RATE", "ARCOMAKE_UPLOAD_MARGIN"]
+  assert staging.detect_upload() == staging.Upload(
+    20_000_000, 3.0, "ARCOMAKE_UPLOAD_RATE, ARCOMAKE_UPLOAD_MARGIN"
+  )
+  for name, bad in (
+    ("ARCOMAKE_UPLOAD_RATE", "fast"),
+    ("ARCOMAKE_UPLOAD_RATE", "0"),
+    ("ARCOMAKE_UPLOAD_MARGIN", "0.5"),
+  ):
+    for set_name in ("ARCOMAKE_UPLOAD_RATE", "ARCOMAKE_UPLOAD_MARGIN"):
+      monkeypatch.delenv(set_name, raising=False)
+    rc(f"{name}={bad}\n")
+    with pytest.raises(settings.SettingsError, match=name):
       settings.load()
 
 

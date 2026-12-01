@@ -9,7 +9,7 @@ window (logbook, 21 Nov), and the series of the streaming path would share shard
 store is a plain Zarr v3 DataTree (one group per output), unsharded, chunked as Dask computes
 (along time, whole stored units: `_staging_chunks`). The copy then reads it in groups of whole
 stored units and writes the output in one commit, on as many threads as hold their units in
-memory (`_copy_threads`).
+memory and upload them in time (`_copy_threads`).
 
 The store lives in the run's temporary directory (`TMPDIR`), removed with it; on a distributed
 client, every worker must see it (checked), since workers write into it.
@@ -35,9 +35,62 @@ from arcomake.dataset_utils import (
   prepare_for_writing,
   write_tree,
 )
+from arcomake.settings import ArcoMakeSettings
 from arcomake.temporary_utils import get_current_temp_registry
 
 logger = logging.getLogger(__name__)
+
+# The upload the copy plans for, unless the environment says (`ARCOMAKE_UPLOAD_RATE`,
+# `ARCOMAKE_UPLOAD_MARGIN`): bytes per second to the output's storage, all uploads together, and
+# how many times longer than that rate gives an upload may take within icechunk's bound on an
+# attempt (`icechunk_utils.WRITE_ATTEMPT_TIMEOUT_MS`).
+UPLOAD_RATE = 20_000_000
+UPLOAD_MARGIN = 2.0
+
+
+@dataclasses.dataclass(frozen=True)
+class Upload:
+  """The upload the copy plans for (`detect_upload`).
+
+  Attributes:
+    rate: bytes per second to the output's storage, all uploads together.
+    margin: how many times longer than `rate` gives an upload may take within icechunk's bound
+      on an attempt.
+    source: where they come from, for the log.
+  """
+
+  rate: int
+  margin: float
+  source: str = "given"
+
+  @property
+  def in_flight(self) -> int:
+    """Bytes the copy may upload at once: uploads sharing `rate` then take at most 1/`margin` of
+    icechunk's bound on an attempt each."""
+    return int(self.rate * icechunk_utils.WRITE_ATTEMPT_TIMEOUT_MS / 1000 / self.margin)
+
+  def describe(self) -> str:
+    return (
+      f"{self.rate / 1e6:g} MB/s, margin {self.margin:g} ({self.source}):"
+      f" {self.in_flight / 2**30:.1f} GiB at once"
+    )
+
+
+def detect_upload() -> Upload:
+  """The upload of this process: `ARCOMAKE_UPLOAD_RATE` and `ARCOMAKE_UPLOAD_MARGIN` where set
+  (the command exported those of the settings file), else `UPLOAD_RATE` and `UPLOAD_MARGIN`."""
+  current = ArcoMakeSettings()
+  rate, margin = current.arcomake_upload_rate, current.arcomake_upload_margin
+  set_ = [
+    name
+    for name, value in (("ARCOMAKE_UPLOAD_RATE", rate), ("ARCOMAKE_UPLOAD_MARGIN", margin))
+    if value is not None
+  ]
+  return Upload(
+    UPLOAD_RATE if rate is None else rate,
+    UPLOAD_MARGIN if margin is None else margin,
+    ", ".join(set_) or "default",
+  )
 
 
 @dataclasses.dataclass
@@ -72,7 +125,8 @@ def stage(
   it needs the memory of the series being computed; written directly, shards spanning all levels
   held every level's statistics until the last window (logbook, 21 Nov). The copy reads one
   group of stored units per task: tasks holding more than their share of memory are warned
-  about, and the copy runs with as many threads as hold their units (`_copy_threads`).
+  about, and the copy runs with as many threads as hold their units and upload them in time
+  (`_copy_threads`).
   """
   registry = get_current_temp_registry()
   if registry is None:
@@ -118,7 +172,14 @@ def stage(
     )
     for group, dataset in groups.items()
   }
-  return Stage(path, staged, copies, restored, _copy_threads(units, budget))
+  upload = detect_upload()
+  threads = _copy_threads(units, budget, upload)
+  logger.info(
+    f"The copy: {threads or budget.threads} threads, each holding a stored unit of up to"
+    f" {max(units, default=0) / 2**30:.2f} GiB; memory: {budget.describe()}; upload:"
+    f" {upload.describe()}"
+  )
+  return Stage(path, staged, copies, restored, threads)
 
 
 def _staging_chunks(
@@ -189,11 +250,19 @@ def copy(
     write_tree(groups, run, save, label=label, metadata=metadata)
 
 
-def _copy_threads(units: list[int], budget: Budget) -> int | None:
+def _copy_threads(units: list[int], budget: Budget, upload: Upload) -> int | None:
   """Threads for the copy: as many as hold `COPIES` times the largest unit each within the
-  budget's memory, at least one (None: all of Dask's). Each copy task holds its unit, the pieces
-  read for it and its encoded form: 3.1 GiB for a shard of 8 bins, 49 levels and the 0.25 deg
-  grid (1.6 GB); 32 of them did not fit in 110 GB, and 8 copied as fast as 16 (logbook, 21 Nov)."""
+  budget's memory, and upload it within `upload.in_flight` together, at least one (None: all of
+  Dask's).
+
+  Each copy task holds its unit, the pieces read for it and its encoded form: 3.1 GiB for a shard
+  of 8 bins, 49 levels and the 0.25 deg grid (1.6 GB); 32 of them did not fit in 110 GB, and 8
+  copied as fast as 16 (logbook, 21 Nov). Uploads share the link: more at once only make each
+  longer, and 14 shards of 1.6 GB (about 0.9 GB stored) uploaded at once all outlasted icechunk's
+  bound on an attempt (logbook, 1 Dec). The units are counted before compression, an upper bound
+  of what is uploaded."""
   largest = max(units, default=0)
-  fits = budget.usable // (COPIES * largest) if largest else budget.threads
+  if not largest:
+    return None
+  fits = min(budget.usable // (COPIES * largest), upload.in_flight // largest)
   return None if fits >= budget.threads else max(1, int(fits))

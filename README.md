@@ -80,7 +80,11 @@ named by `ARCOMAKE_RC`, is reported. Also accepted: `AWS_ACCESS_KEY_ID`, `AWS_SE
 paths, and `COPERNICUSMARINE_MAX_POOL_CONNECTIONS` (connections per Copernicus Marine client, a
 positive integer; by default Dask's thread count, at least the toolbox's own default of 10), and
 `ARCOMAKE_MEMORY_LIMIT` (the memory budget of every command, e.g. `100GB`: `download`'s chunks,
-the climatology's series and copy; `download --memory-limit` overrides it). A
+the climatology's series and copy; `download --memory-limit` overrides it), and
+`ARCOMAKE_UPLOAD_RATE` and `ARCOMAKE_UPLOAD_MARGIN` (the upload rate to the output's storage, all
+uploads together, e.g. `20MB` per second, and how many times longer an upload may take: the
+climatology's copy uploads as many stored units at once as end well within the storage's bound on
+an attempt; by default 20 MB/s and 2). A
 recipe's `storage_options` (e.g. `profile`) override `AWS_PROFILE`. Runs with `s3://`
 paths or Copernicus Marine parts (both use botocore) fail at once if the AWS profile does not
 exist.
