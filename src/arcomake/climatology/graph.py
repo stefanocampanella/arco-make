@@ -50,7 +50,7 @@ def compute(
     configs.save.storage_options,
     label,
     # `split_dims` is ignored here.
-    recipe=provenance.fingerprint(configs, exclude={"read", "split_dims"}),
+    recipe=provenance.fingerprint(configs, exclude={"read", "split_dims", "retries"}),
   )
   climatology, anomaly_var = _compute_climatology(
     dataset,
@@ -83,7 +83,14 @@ def compute(
       dict(zip(GROUPS, (climatology, anomaly_std), strict=True)), configs.save, configs.time_dim
     )
     stage.write()
-    staging.copy(stage, run, configs.save, label=label, metadata={METHOD_KEY: "graph"})
+    staging.copy(
+      stage,
+      run,
+      configs.save,
+      label=label,
+      metadata={METHOD_KEY: "graph"},
+      retries=configs.retries,
+    )
   logger.info("Climatology and anomaly standard deviation committed.")
 
 

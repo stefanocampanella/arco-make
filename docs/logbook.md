@@ -1799,3 +1799,37 @@ before): `--resume` writes it again if not, as a script that reruns a
 failed download does on its own. `[retries]` is left out of the recipe's fingerprint, so a run
 resumes with a timeout added. A value well above a block's usual time: it counts the sources'
 reads too (ARCO-OCEAN's 0.25 deg blocks take about 13 min, the first one about 30).
+
+### 1 Dec: the 0.25 deg statistics failed in their copy — uploads at once, pieces retried
+
+**The failure.** ARCO-OCEAN's 0.25 deg statistics (`--streaming`, `split_dims = ["depth"]`, image
+0.2.1) computed their 209 series in 5.3 h (about 92 s each, 5 at a time), then copied the
+temporary store (590 GiB before compression) into the output on 14 threads, as many as held
+their units in memory: each task uploaded one shard of 8 bins and 50 levels (1.52 GiB, about
+0.9 GB stored). In 10 minutes one large shard got through; one of the others outlasted
+icechunk's bound on an attempt (`WRITE_ATTEMPT_TIMEOUT_MS`, 600 s), icechunk did not retry it,
+and the run ended, its temporary store removed: the computing was lost.
+
+**The upload, measured** (the project VM to its bucket, single PUTs of 0.9 GB of random bytes,
+as icechunk uploads shards): one at a time 28 MB/s; 4 at once 29.6 MB/s together (each 7-19
+MB/s); 8 at once 28.2 MB/s together (each 3.5-5.2 MB/s). The link is the limit: more uploads at
+once only lengthen each, unevenly, so the slowest of 14 (12.6 GB, at least 7.5 min on average)
+crossed 10 min. The copy of the 0.25 deg statistics (about 330 GB stored, at the shards' 55 %)
+takes about 3.3 h at this rate, not the 20 min estimated on 21 Nov.
+
+**The copy's threads are bounded by the upload too** (`staging._copy_threads`): as many units
+at once as `ARCOMAKE_UPLOAD_RATE` (bytes per second, all uploads together; default 20 MB/s)
+sends within `WRITE_ATTEMPT_TIMEOUT_MS` divided by `ARCOMAKE_UPLOAD_MARGIN` (default 2), units
+counted before compression: 3 shards of 1.52 GiB at once here, each about 100 s at the measured
+rate. Both are settings (pydantic-settings, the environment or the settings file), checked with
+the others.
+
+**The copy writes in pieces, each retried** (`staging.copy`): the arrays and coordinates first,
+then each variable in pieces along time of as many Dask chunks as the copy has threads (a round
+of uploads), in the run's one session; a piece that fails with a transient error is written
+again as the recipe's new `[retries]` table says (as a download's; `block_timeout` bounds each
+attempt of a piece), left out of the recipe's fingerprint. Checked: a piece that failed leaves
+nothing in the session (its writes went to forks never merged), and its retry gives the same
+output (`tests/test_cli.py`). After each piece the log gives what is copied and the time left
+(the copy logged nothing for its 15 minutes). The statistics stay one step: computing and
+copying in one process (maintainer, 1 Dec).

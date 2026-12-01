@@ -423,28 +423,43 @@ def test_temporary_store_warns_about_memory_and_disk(monkeypatch, caplog):
   assert "may not fit" in caplog.text and "chunks" in caplog.text
 
 
-def test_copies_run_on_local_threads_at_most_their_cap(monkeypatch):
+def test_copies_run_on_local_threads_at_most_their_cap(monkeypatch, tmp_path):
   """The copy runs in this process on local threads, capped: Dask's distributed schedulers ignore
   `num_workers`, and every copy task holds a whole stored unit."""
-  from arcomake import climatology
+  from arcomake import climatology, icechunk_utils
   from arcomake.dataset_utils import SaveConfig
+  from arcomake.retries import RetryConfig
   from arcomake.temporary_utils import TempDirectoryRegistry
 
-  seen = {}
+  seen = set()
+  write_region = icechunk_utils.write_region
 
-  def write_tree(groups, run, save, **kwargs):
-    seen["scheduler"] = dask.config.get("scheduler")
-    seen["threads"] = dask.config.get("num_workers")
+  def spy(*args, **kwargs):
+    seen.add((dask.config.get("scheduler"), dask.config.get("num_workers")))
+    return write_region(*args, **kwargs)
 
-  monkeypatch.setattr(climatology.staging, "write_tree", write_tree)
+  monkeypatch.setattr(icechunk_utils, "write_region", spy)
   ds = xr.Dataset({"t": (("time", "x"), np.zeros((8, 10), "float32"))}, coords={"time": range(8)})
   with TempDirectoryRegistry(), dask.config.set(scheduler="processes"):
     stage = climatology.staging.stage({"g": ds.chunk()}, SaveConfig(), "time")
     stage.write()
     stage.threads = 3
+    run = icechunk_utils.Run(tmp_path / "out", None, "x")
     copy = climatology.staging.copy
-    copy(stage, None, SaveConfig(), label="x", metadata={})  # type: ignore[arg-type]
-  assert seen == {"scheduler": "threads", "threads": 3}
+    copy(stage, run, SaveConfig(), label="x", metadata={}, retries=RetryConfig())
+  assert seen == {("threads", 3)}
+
+
+def test_copy_pieces_are_a_round_of_chunks_along_time():
+  """The copy writes each variable in pieces of as many Dask chunks along time as it has threads
+  (a variable without time is one piece): a piece that fails is written again alone."""
+  from arcomake.climatology.staging import _nbytes, _regions
+
+  var = xr.DataArray(np.zeros((7, 3), "float32"), dims=("time", "x")).chunk({"time": 2})
+  assert _regions(var, "time", 2) == [{"time": slice(0, 4)}, {"time": slice(4, 7)}]
+  assert _regions(var, "time", 9) == [{"time": slice(0, 7)}]
+  assert _regions(var.isel(time=0), "time", 2) == [{}]
+  assert _nbytes(var, {"time": slice(4, 7)}) == 3 * 3 * 4 and _nbytes(var, {}) == 7 * 3 * 4
 
 
 def test_copy_threads_count_the_chunks_a_task_reads(monkeypatch):
@@ -461,6 +476,9 @@ def test_copy_threads_count_the_chunks_a_task_reads(monkeypatch):
   # Room for 2 tasks holding the store's chunks (5 holding the stored units of 300).
   budget = Budget(int(2.5 * COPIES * whole / 0.8), 32)
   monkeypatch.setattr(climatology.staging, "detect_budget", lambda: budget)
+  monkeypatch.setattr(
+    climatology.staging, "detect_upload", lambda: climatology.staging.Upload(10**12, 1.0)
+  )
   with TempDirectoryRegistry():
     stage = climatology.staging.stage({"g": ds.chunk()}, save, "time")
   assert stage.threads == 2
@@ -474,11 +492,31 @@ def test_copy_threads_hold_their_units():
 
   shard = 8 * 49 * 721 * 1440 * 4  # 1.6 GB
   budget = Budget(110 * 2**30, 32)
-  threads = climatology.staging._copy_threads([shard], budget)
+  fast = climatology.staging.Upload(10**12, 1.0)  # memory decides
+  threads = climatology.staging._copy_threads([shard], budget, fast)
   assert threads is not None and 1 <= threads < 32
   assert threads * COPIES * shard <= budget.usable
-  assert climatology.staging._copy_threads([2**20], budget) is None  # small units: all of Dask's
-  assert climatology.staging._copy_threads([budget.usable], budget) == 1
+  # Small units: all of Dask's.
+  assert climatology.staging._copy_threads([2**20], budget, fast) is None
+  assert climatology.staging._copy_threads([budget.usable], budget, fast) == 1
+
+
+def test_copy_threads_upload_their_units_in_time():
+  """The copy's uploads share the link: as many at once as end within icechunk's bound on an
+  attempt at the upload's rate, with its margin (14 shards of 1.6 GB at once all outlasted it,
+  logbook 1 Dec), at least one, whatever the memory allows."""
+  from arcomake import climatology, icechunk_utils
+  from arcomake.chunk_plan import Budget
+
+  shard = 8 * 50 * 720 * 1440 * 4  # 1.66 GB
+  budget = Budget(110 * 2**30, 32)
+  upload = climatology.staging.Upload(20_000_000, 2.0)
+  seconds = icechunk_utils.WRITE_ATTEMPT_TIMEOUT_MS / 1000
+  assert upload.in_flight == 20_000_000 * seconds / 2
+  threads = climatology.staging._copy_threads([shard], budget, upload)
+  assert threads == upload.in_flight // shard == 3
+  slow = climatology.staging.Upload(1_000_000, 4.0)
+  assert climatology.staging._copy_threads([shard], budget, slow) == 1
 
 
 def test_recipe_dates_in_utc_are_stamps_of_the_time_axis():

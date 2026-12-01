@@ -85,9 +85,10 @@ BLOCK_TIMEOUT_EXIT = 124
 
 
 class RetryConfig(BaseModel):
-  """The `[retries]` table of a download recipe: how often a block is redone after a transient
-  error, waiting `wait`, doubled at each attempt up to `max_wait`; and how long an attempt may
-  take, `block_timeout` (none by default), past which the process ends (`deadline`)."""
+  """The `[retries]` table of a download or climatology recipe: how often a block (a piece of the
+  climatology's copy) is redone after a transient error, waiting `wait`, doubled at each attempt
+  up to `max_wait`; and how long an attempt may take, `block_timeout` (none by default), past
+  which the process ends (`deadline`)."""
 
   model_config = ConfigDict(extra="forbid")
 
