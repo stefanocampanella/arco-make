@@ -305,6 +305,62 @@ def test_statistics_do_not_replace_a_version_promoted_meanwhile(
   assert list(open_output(output).data_vars) == ["other"]
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["graph", "streaming"])
+def test_climatology_copy_writes_a_failed_piece_again(
+  tmp_path: pathlib.Path, monkeypatch, caplog, streaming: bool
+):
+  """The copy writes the output piece by piece (`staging.copy`): a piece whose upload fails with a
+  transient error is written again, as the recipe's `[retries]` says, and the output is the
+  same; the log tells the progress after each piece. `[retries]` is left out of the recipe's
+  fingerprint (on 1 Dec, one upload that outlasted its bound ended a run of 5.3 h)."""
+  import logging
+
+  import dask
+  import icechunk
+
+  from arcomake import climatology, icechunk_utils
+
+  monkeypatch.setattr(climatology.command, "set_default_logger", lambda *a, **k: None)  # caplog
+  source = climatology_input(tmp_path)
+  extra = ('split_dims = ["depth"]\n' if streaming else "") + (
+    "[save]\nchunks = {time = 1, depth = 1}\nshards = {time = 73}\n"
+  )
+  # One thread, and copy chunks of one shard: 5 pieces along time per group.
+  monkeypatch.setenv("ARCOMAKE_UPLOAD_RATE", "1")
+  with dask.config.set({"array.chunk-size": "1KiB"}):
+    plain, plain_output = run_climatology(tmp_path, source, "plain", extra, streaming)
+    assert plain.exit_code == 0, plain.output
+    set_ = icechunk.store.IcechunkStore.set
+    failed = []
+
+    async def flaky(self, key, value):
+      if "/t3/c/" in key and not failed:
+        failed.append(key)
+        raise TimeoutError("operation attempt timeout (single attempt) occurred after 600s")
+      return await set_(self, key, value)
+
+    monkeypatch.setattr(icechunk.store.IcechunkStore, "set", flaky)
+    retries = '[retries]\nattempts = 2\nwait = "0s"\n'
+    with caplog.at_level(logging.INFO, logger="arcomake"):
+      retried, output = run_climatology(tmp_path, source, "retried", extra + retries, streaming)
+  assert retried.exit_code == 0, retried.output
+  assert failed and "(transient: attempt 2/2 in 0:00:00)" in caplog.text
+  assert "Copy of anomaly_std/t3 time [292, 365) written (10/10)" in caplog.text
+  for expected, written in zip(statistics(plain_output), statistics(output), strict=True):
+    xr.testing.assert_identical(written.load(), expected.load())
+  recipes = [
+    next(
+      iter(
+        icechunk.Repository.open(icechunk.local_filesystem_storage(str(path))).ancestry(
+          branch="main"
+        )
+      )
+    ).metadata[icechunk_utils.RECIPE_KEY]
+    for path in (plain_output, output)
+  ]
+  assert recipes[0] == recipes[1]
+
+
 def test_streaming_needs_no_worker_to_see_its_store(tmp_path: pathlib.Path, monkeypatch):
   """Streaming computes and copies in this process: its temporary store is not checked against
   a distributed client's workers (a node-local TMPDIR refused it under `mpi`)."""

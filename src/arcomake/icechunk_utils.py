@@ -417,6 +417,35 @@ def empty(session: Any) -> None:
   zarr.open_group(session.store, mode="w")
 
 
+def create_group(
+  session: Any, dataset: xr.Dataset, group: str, shard_order: sharding.ShardOrder = sharding.DEFAULT
+) -> None:
+  """Write `group` (replaced) of a writable session with the arrays of `dataset` and the values of
+  its coordinates; its data variables' values are left to `write_region`, piece by piece."""
+  with sharding.write_order(shard_order):
+    sharding.create_arrays(dataset, session.store, mode="w", group=group)
+    # Writing the metadata leaves coordinates not in Dask unwritten.
+    to_icechunk(dataset.drop_vars(list(dataset.data_vars)), session, mode="r+", group=group)
+
+
+def write_region(
+  session: Any,
+  dataset: xr.Dataset,
+  group: str,
+  region: Mapping[str, slice],
+  *,
+  shard_order: sharding.ShardOrder = sharding.DEFAULT,
+) -> None:
+  """Write the values of `dataset`'s variables (no coordinates) into `region` of the arrays of
+  `group` (`create_group`), the whole arrays if `region` is empty. Dask chunks that straddle stored
+  chunks are rechunked to fit them. A region written again replaces what was written there; a
+  write that fails leaves the session as it was, but for values not in Dask."""
+  with sharding.write_order(shard_order):
+    to_icechunk(
+      dataset, session, mode="r+", group=group, region=dict(region) or None, align_chunks=True
+    )
+
+
 def _write_into(
   session: Any,
   dataset: xr.Dataset,

@@ -305,7 +305,9 @@ cannot honour are an error, before any download. In `[save]`:
 Each step is a table whose `name` is a step of arco-make or one of a few `xarray.Dataset` methods; the
 other keys are its arguments. See [docs/steps.md](docs/steps.md). The `process`, `validate` and
 `compute-climatology` recipes have the same `[read]`, step and `[save]` tables; see the other samples in
-[`tests/data`](tests/data).
+[`tests/data`](tests/data). A `compute-climatology` recipe also takes `[retries]`, as a download's: the
+statistics are copied into the output in pieces (a round of uploads of each variable), and a piece that
+fails with a transient error is written again; the log tells the progress after each piece.
 
 ## Guarantees
 

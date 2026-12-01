@@ -88,7 +88,7 @@ def _stream(
     output_path,
     configs.save.storage_options,
     label,
-    recipe=provenance.fingerprint(configs, exclude={"read"}),
+    recipe=provenance.fingerprint(configs, exclude={"read", "retries"}),
   )
   template = _output_template(dataset, configs.period, configs.time_dim)
   groups = {
@@ -196,7 +196,14 @@ def _stream(
     # On an error or an interrupt, series not started are cancelled; running ones finish.
     pool.shutdown(wait=True, cancel_futures=True)
   logger.info(f"{len(series)} series computed; copying into {output_path}")
-  staging.copy(stage, run, configs.save, label=label, metadata={METHOD_KEY: "streaming"})
+  staging.copy(
+    stage,
+    run,
+    configs.save,
+    label=label,
+    metadata={METHOD_KEY: "streaming"},
+    retries=configs.retries,
+  )
   logger.info("Climatology writes completed, series by series.")
 
 

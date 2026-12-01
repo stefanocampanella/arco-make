@@ -13,6 +13,7 @@ from arcomake.dataset_utils import (
 )
 from arcomake.datetime_utils import naive_utc
 from arcomake.processing_utils import ProcessingStepConfig
+from arcomake.retries import RetryConfig
 
 # Weighting scheme applied to the steps of the (centered) window used to
 # compute the climatology. The weights depend only on the distance from the
@@ -88,6 +89,10 @@ class ClimatologyConfig(BaseModel):
   postprocess_climatology: list[ProcessingStepConfig] = Field(default_factory=list)
   postprocess_anomaly_std: list[ProcessingStepConfig] = Field(default_factory=list)
   save: SaveConfig
+  # How often a piece of the copy into the output is written again after a transient error, and
+  # how long an attempt may take (`staging.copy`); left out of the recipe's fingerprint, like a
+  # download's.
+  retries: RetryConfig = Field(default_factory=RetryConfig)
 
   @model_validator(mode="after")
   def _no_save_group(self) -> "ClimatologyConfig":
