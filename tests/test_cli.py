@@ -222,6 +222,122 @@ def test_climatology_one_series_at_a_time(tmp_path: pathlib.Path, save: str, chu
   assert stored["chunks"] == chunks and stored["shards"] == shards
 
 
+def test_climatology_events_write_probabilities_and_conditional_statistics(tmp_path: pathlib.Path):
+  """`[[events]]` add the group `probability` (postprocessed by `postprocess_probability`) and
+  condition the statistics of their variables, both paths alike: a 2D event conditions a 3D
+  variable at each level (`split_dims`), NaN where the event never occurs; other variables and
+  their groups are as without events."""
+  time = pd.date_range("2019-01-01", "2021-01-01", freq="1D", inclusive="left")
+  rng = np.random.default_rng(4)
+  ice = np.clip(rng.normal(0.1, 0.3, (time.size, 4)), 0, 1).astype("float32")
+  ice[:, 3] = 0.0  # never ice
+  ds = xr.Dataset(
+    {
+      "ice": (("time", "lat"), ice),
+      "t3": (("time", "depth", "lat"), rng.standard_normal((time.size, 3, 4)).astype("float32")),
+      "t2": (("time", "lat"), rng.standard_normal((time.size, 4)).astype("float32")),
+    },
+    coords={"time": time, "depth": [0.5, 1.5, 2.5], "lat": [0.0, 1.0, 2.0, 3.0]},
+  )
+  ds.to_zarr(tmp_path / "in.zarr")
+  common = (
+    'period = 365\nbins = "day_of_year"\nwindow = 5\nweighting = "gaussian"\n'
+    "weighting_scale = 2.0\n{split}\n"
+    '[[events]]\nname = "sea_ice"\nvariable = "ice"\nthreshold = 0.15\n'
+    'conditioned = ["ice", "t3"]\n\n'
+    '[read]\nengine = "zarr"\n\n'
+    '[[postprocess_probability]]\nname = "assign_var_attrs"\n'
+    'sea_ice = {{long_name = "probability of sea ice", units = "1"}}\n\n'
+    "[save]\nchunks = {{time = 1, depth = 1, lat = -1}}\n"
+  )
+  outputs = {}
+  for label, split, path in [("graph", "", "--graph"), ("series", 'split_dims = ["depth"]', "")]:
+    recipe = tmp_path / f"{label}.toml"
+    recipe.write_text(common.format(split=split))
+    output = tmp_path / f"{label}.zarr"
+    flags = [path or "--streaming", *THREADS]
+    result = run("compute-climatology", *flags, str(recipe), str(tmp_path / "in.zarr"), str(output))
+    assert result.exit_code == 0, result.output
+    groups = ("climatology", "anomaly_std", "probability")
+    outputs[label] = {group: open_output(output, group).load() for group in groups}
+  for group, graph in outputs["graph"].items():
+    # Float32 reductions against float64 Welford, over fewer values where conditioned.
+    xr.testing.assert_allclose(outputs["series"][group], graph, rtol=1e-5, atol=1e-6)
+  probability = outputs["series"]["probability"]
+  assert list(probability.data_vars) == ["sea_ice"]
+  assert probability.sea_ice.attrs == {"long_name": "probability of sea ice", "units": "1"}
+  assert probability.sea_ice.dims == ("time", "lat")
+  assert "sea_ice" not in outputs["series"]["climatology"]
+  assert "sea_ice" not in outputs["series"]["anomaly_std"]
+  clim = outputs["series"]["climatology"]
+  assert np.all(probability.sea_ice.values[:, 3] == 0)
+  assert np.all(np.isnan(clim.ice.values[:, 3])) and np.all(np.isnan(clim.t3.values[:, :, 3]))
+  assert np.nanmin(clim.ice.values) >= 0.15
+  # t2 is not conditioned: its statistics are those of a recipe without events.
+  plain = tmp_path / "plain.toml"
+  plain.write_text(
+    'period = 365\nbins = "day_of_year"\nwindow = 5\nweighting = "gaussian"\n'
+    'weighting_scale = 2.0\n[read]\nengine = "zarr"\n\n[save]\n'
+  )
+  result = run(
+    "compute-climatology",
+    "--graph",
+    *THREADS,
+    str(plain),
+    str(tmp_path / "in.zarr"),
+    str(tmp_path / "plain.zarr"),
+  )
+  assert result.exit_code == 0, result.output
+  xr.testing.assert_allclose(
+    open_output(tmp_path / "plain.zarr", "climatology").t2.load(),
+    outputs["graph"]["climatology"].t2,
+    rtol=1e-6,
+  )
+
+
+@pytest.mark.parametrize("path", ["--streaming", "--graph"])
+def test_climatology_steps_may_name_variables_of_other_series(tmp_path: pathlib.Path, path: str):
+  """Steps naming several variables (`assign_var_attrs`, one table per variable: two events'
+  probabilities, two variables' climatologies) work on both paths: streaming applies the attribute
+  steps to the output's layout only, not to each series, which holds its own variable."""
+  time = pd.date_range("2019-01-01", "2021-01-01", freq="1D", inclusive="left")
+  rng = np.random.default_rng(5)
+  ds = xr.Dataset(
+    {
+      "a": (("time", "lat"), rng.uniform(0, 1, (time.size, 3)).astype("float32")),
+      "b": (("time", "lat"), rng.uniform(0, 1, (time.size, 3)).astype("float32")),
+    },
+    coords={"time": time, "lat": [0.0, 1.0, 2.0]},
+  )
+  ds.to_zarr(tmp_path / "in.zarr")
+  recipe = tmp_path / "recipe.toml"
+  recipe.write_text(
+    'period = 365\nbins = "day_of_year"\nwindow = 3\nweighting = "constant"\n\n'
+    '[[events]]\nname = "a_high"\nvariable = "a"\nthreshold = 0.5\nconditioned = ["a"]\n\n'
+    '[[events]]\nname = "b_high"\nvariable = "b"\nthreshold = 0.5\n\n'
+    '[read]\nengine = "zarr"\n\n'
+    '[[postprocess_climatology]]\nname = "assign_var_attrs"\n'
+    'a = {long_name = "mean of a where a >= 0.5"}\nb = {long_name = "mean of b"}\n\n'
+    '[[postprocess_probability]]\nname = "assign_var_attrs"\n'
+    'a_high = {long_name = "probability of a >= 0.5"}\n'
+    'b_high = {long_name = "probability of b >= 0.5"}\n\n'
+    "[save]\n"
+  )
+  output = tmp_path / "out.zarr"
+  source = str(tmp_path / "in.zarr")
+  result = run("compute-climatology", path, *THREADS, str(recipe), source, str(output))
+  assert result.exit_code == 0, result.output
+  climatology = open_output(output, "climatology")
+  probability = open_output(output, "probability")
+  assert climatology.a.attrs == {"long_name": "mean of a where a >= 0.5"}
+  assert climatology.b.attrs == {"long_name": "mean of b"}
+  assert probability.a_high.attrs == {"long_name": "probability of a >= 0.5"}
+  assert probability.b_high.attrs == {"long_name": "probability of b >= 0.5"}
+  assert np.nanmin(climatology.a.values) >= 0.5
+  p = probability.b_high.values
+  assert p.min() >= 0 and p.max() <= 1 and abs(p.mean() - 0.5) < 0.05
+
+
 def climatology_input(tmp_path: pathlib.Path, depth_coordinate: bool = True) -> pathlib.Path:
   time = pd.date_range("2019-01-01", "2021-01-01", freq="1D", inclusive="left")
   values = np.random.default_rng(2).standard_normal((time.size, 3, 4)).astype("float32")

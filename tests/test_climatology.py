@@ -201,6 +201,22 @@ def test_window_weights():
       "without a time zone, or in UTC",
     ),
     ({"bins": "day_of_year", "period": 366}, "needs period = 365"),
+    (
+      {"events": [{"name": "e", "variable": "x", "threshold": 1}] * 2},
+      "events \\['e'\\] are declared more than once",
+    ),
+    (
+      {
+        "events": [
+          {"name": "a", "variable": "x", "threshold": 1, "conditioned": ["x", "y"]},
+          {"name": "b", "variable": "z", "threshold": 1, "conditioned": ["y"]},
+        ]
+      },
+      "variables \\['y'\\] are conditioned by more than one event",
+    ),
+    ({"events": [{"name": "e", "variable": "x", "threshold": "nan"}]}, "finite number"),
+    ({"events": [{"name": "e", "variable": "x", "threshold": 1, "above": 2}]}, "Extra inputs"),
+    ({"postprocess_probability": [{"name": "assign_attrs", "title": "p"}]}, "needs \\[\\[events"),
   ],
 )
 def test_climatology_recipes_are_checked_when_loaded(table: dict, message: str):
@@ -535,3 +551,145 @@ def test_recipe_dates_in_utc_are_stamps_of_the_time_axis():
   assert ValidTimeCoordinateCheck(start=utc).start == datetime.datetime(1993, 1, 1)
   with pytest.raises(pydantic.ValidationError, match="without a time zone, or in UTC"):
     ValidTimeCoordinateCheck(end="2020-01-01T00:00:00+02:00")  # ty: ignore[invalid-argument-type]
+
+
+EVENT_BASE = {"period": 365, "window": 1, "weighting": "constant", "read": {}, "save": {}}
+
+
+def test_recipes_without_events_keep_their_fingerprint():
+  """`[[events]]` and `postprocess_probability` left out (or empty) change no fingerprint: the
+  outputs of earlier recipes are those of this version."""
+  from arcomake import provenance
+
+  plain = ClimatologyConfig.model_validate(EVENT_BASE)
+  empty = ClimatologyConfig.model_validate(
+    EVENT_BASE | {"events": [], "postprocess_probability": []}
+  )
+  assert provenance.fingerprint(plain) == provenance.fingerprint(empty)
+  assert plain.groups() == ("climatology", "anomaly_std")
+  with_event = ClimatologyConfig.model_validate(
+    EVENT_BASE | {"events": [{"name": "wet", "variable": "tp", "threshold": 1e-3}]}
+  )
+  assert provenance.fingerprint(with_event) != provenance.fingerprint(plain)
+  assert with_event.groups() == ("climatology", "anomaly_std", "probability")
+
+
+def event(name: str, variable: str, threshold: float, conditioned: list[str]):
+  from arcomake.climatology import EventConfig
+
+  return EventConfig(name=name, variable=variable, threshold=threshold, conditioned=conditioned)
+
+
+def test_events_add_indicators_and_mask_what_they_condition():
+  """An event `variable >= threshold` (the threshold included) adds its indicator (1, 0, NaN
+  where its variable is missing) and masks the variables it conditions where it does not occur:
+  a 2D event conditions a 3D variable at every level; events compare the input's own values."""
+  from arcomake.climatology import events
+
+  ice = np.array([[0.0, 0.15, 0.5, np.nan], [0.1, 0.2, np.nan, 1.0]], dtype="float32")
+  ds = xr.Dataset(
+    {
+      "ice": (("time", "lat"), ice),
+      "vol": (("time", "lat"), ice * 2),
+      "temp": (("time", "depth", "lat"), np.ones((2, 3, 4), dtype="float32")),
+    },
+    coords={"time": [0, 1], "depth": [1.0, 2.0, 3.0]},
+  )
+  out = events.apply(
+    ds,
+    [
+      event("present", "ice", 0.15, ["ice", "vol", "temp"]),
+      event("thick", "ice", 0.5, []),  # the input's ice, not the masked one
+    ],
+    "time",
+  )
+  np.testing.assert_array_equal(out.present.values, [[0, 1, 1, np.nan], [0, 1, np.nan, 1]])
+  np.testing.assert_array_equal(out.thick.values, [[0, 0, 1, np.nan], [0, 0, np.nan, 1]])
+  assert out.present.dtype == np.float32
+  occurs = np.array([[False, True, True, False], [False, True, False, True]])
+  np.testing.assert_array_equal(out.ice.values, np.where(occurs, ice, np.nan))
+  np.testing.assert_array_equal(out.vol.values, np.where(occurs, ice * 2, np.nan))
+  np.testing.assert_array_equal(
+    out.temp.values, np.where(occurs[:, None, :], 1.0, np.nan).repeat(3, axis=1)
+  )
+  assert ds.ice.equals(xr.DataArray(ice, dims=("time", "lat"), coords={"time": [0, 1]}))
+
+
+@pytest.mark.parametrize(
+  ("bad", "message"),
+  [
+    (event("e", "missing", 1, []), "'missing' is not a data variable"),
+    (event("e", "x", 1, ["static"]), "'static' has no 'time' dimension"),
+    (event("e", "x3", 1, ["x"]), "'x3' has dimensions \\['depth', 'lat', 'time'\\], not all"),
+    (event("x", "x", 1, []), "named as a variable or coordinate"),
+    (event("lat", "x", 1, []), "named as a variable or coordinate"),
+  ],
+)
+def test_events_are_checked_against_the_input(bad, message: str):
+  from arcomake.climatology import events
+
+  ds = xr.Dataset(
+    {
+      "x": (("time", "lat"), np.zeros((2, 2))),
+      "x3": (("time", "depth", "lat"), np.zeros((2, 1, 2))),
+      "static": ("lat", np.zeros(2)),
+    },
+    coords={"time": [0, 1], "lat": [0.0, 1.0]},
+  )
+  with pytest.raises(ValueError, match=message):
+    events.apply(ds, [bad], "time")
+
+
+def test_events_read_inputs_without_dask_in_their_stored_chunks(tmp_path):
+  """An input read without Dask is made Dask arrays in its stored chunks, not loaded whole (the
+  mask of one variable by another would read both)."""
+  from arcomake.climatology import events
+
+  values = np.arange(40, dtype="float32").reshape(10, 4)
+  ds = xr.Dataset({"x": (("time", "lat"), values), "y": (("time", "lat"), values)})
+  ds.encoding = {}
+  ds.chunk(time=5, lat=2).to_zarr(tmp_path / "in.zarr")
+  lazy = xr.open_zarr(tmp_path / "in.zarr", chunks=None)
+  assert lazy.x.chunks is None
+  out = events.apply(lazy, [event("big", "x", 20, ["y"])], "time")
+  assert out.y.chunks == ((5, 5), (2, 2)) and out.big.chunks == ((5, 5), (2, 2))
+  np.testing.assert_array_equal(out.y.values, np.where(values >= 20, values, np.nan))
+
+
+@pytest.mark.parametrize("path", ["graph", "streaming"])
+def test_probability_times_conditional_mean_is_the_mean_outside_taken_as_zero(path: str):
+  """The identity the events are for: probability x conditional climatology is the climatology
+  of the variable taken as 0 outside the event (its own, or another variable's), whatever the
+  window, leap days and gaps; NaN conditional statistics where the event never occurs."""
+  from arcomake.climatology import events
+
+  rng = np.random.default_rng(3)
+  time = pd.date_range("2019-03-01", "2021-07-01", freq="1D", inclusive="left")
+  rain = np.clip(rng.gamma(0.4, 3e-3, (time.size, 6)), 0, None).astype("float32")
+  rain[:, 5] = 0.0  # never wet
+  rain[50:80, 1] = np.nan  # a gap
+  ice = np.clip(rng.normal(0.1, 0.3, (time.size, 6)), 0, 1).astype("float32")
+  drift = rng.normal(0.0, 0.1, (time.size, 6)).astype("float32")  # signed, conditioned by ice
+  ds = xr.Dataset(
+    {"rain": (("time", "x"), rain), "ice": (("time", "x"), ice), "drift": (("time", "x"), drift)},
+    coords={"time": time},
+  ).chunk(time=100)
+  wet, present = event("wet", "rain", 1e-3, ["rain"]), event("present", "ice", 0.15, ["drift"])
+  applied = events.apply(ds, [wet, present], "time")
+  outside_zero = ds.assign(
+    rain=ds.rain.where((ds.rain >= 1e-3) | ds.rain.isnull(), 0.0),
+    drift=ds.drift.where(ds.ice >= 0.15, 0.0),
+  )
+  args = {"period": 365, "window": 7, "weighting": "gaussian", "weighting_scale": 2.0}
+  if path == "graph":
+    mean, _ = _compute_climatology(applied, bins="day_of_year", **args)
+    expected, _ = _compute_climatology(outside_zero, bins="day_of_year", **args)
+  else:
+    mean, _ = _compute_series(applied, time_dim="time", bins="day_of_year", **args)
+    expected, _ = _compute_series(outside_zero, time_dim="time", bins="day_of_year", **args)
+  for name, probability in [("rain", mean.wet), ("drift", mean.present)]:
+    p = probability.values
+    assert np.nanmin(p) >= 0 and np.nanmax(p) <= 1
+    product = np.where(p == 0, 0.0, p * mean[name].values)
+    np.testing.assert_allclose(product, expected[name].values, rtol=1e-5, atol=1e-7)
+  assert np.all(mean.wet.values[:, 5] == 0) and np.all(np.isnan(mean.rain.values[:, 5]))

@@ -22,17 +22,26 @@ Two ways of computing them (`command._compute_and_write`), which agree (tested):
 Both compute into a temporary store and copy it into the output with the layout of `[save]`
 (`staging`): one Icechunk repository, one commit, the groups `climatology` and `anomaly_std`.
 
-Modules: `command` (the command), `config` (its recipe), `graph` and `streamed` (the two ways),
-`binning` (bins, window, output type), `kernels` (numba), `staging` (the temporary store and
-the copy).
+Zero-inflated variables (`[[events]]`, `events`): an event `variable >= threshold` adds its
+indicator (1, 0, NaN where the variable is missing) to the input, and masks the variables it
+conditions where it does not occur. Both ways then compute every variable as above: the
+indicator's climatology is the event's probability, written to a third group, `probability`
+(its variance is not written), and the conditioned variables' statistics are those of the steps
+where the event occurs.
+
+Modules: `command` (the command), `config` (its recipe), `events` (the events), `graph` and
+`streamed` (the two ways), `binning` (bins, window, output type), `kernels` (numba), `staging`
+(the temporary store and the copy).
 """
 
 from arcomake.climatology.command import compute_climatology
 from arcomake.climatology.config import (
   GROUPS,
   METHOD_KEY,
+  PROBABILITY_GROUP,
   BinningType,
   ClimatologyConfig,
+  EventConfig,
   ReferencePeriod,
   WeightingType,
 )
@@ -40,8 +49,10 @@ from arcomake.climatology.config import (
 __all__ = [
   "GROUPS",
   "METHOD_KEY",
+  "PROBABILITY_GROUP",
   "BinningType",
   "ClimatologyConfig",
+  "EventConfig",
   "ReferencePeriod",
   "WeightingType",
   "compute_climatology",

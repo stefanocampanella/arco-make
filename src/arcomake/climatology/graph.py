@@ -28,8 +28,8 @@ import xarray as xr
 from arcomake import icechunk_utils, provenance
 from arcomake.climatology import binning, kernels, staging
 from arcomake.climatology.config import (
-  GROUPS,
   METHOD_KEY,
+  PROBABILITY_GROUP,
   BinningType,
   ClimatologyConfig,
   WeightingType,
@@ -66,22 +66,29 @@ def compute(
   static = {
     name: coord for name, coord in dataset.coords.items() if configs.time_dim not in coord.dims
   }
-  climatology, anomaly_var = (
-    result.assign_coords({name: c for name, c in static.items() if name not in result.coords})
-    for result in (climatology, anomaly_var)
-  )
-  if configs.postprocess_climatology:
-    climatology = climatology.arcomake.process(steps=configs.postprocess_climatology)
-  anomaly_std = np.sqrt(anomaly_var.clip(min=0.0))
+  # The events' indicators (`events.apply`): their climatology is their probability, their
+  # variance is not written.
+  indicators = [event.name for event in configs.events]
+  anomaly_std = np.sqrt(anomaly_var.drop_vars(indicators).clip(min=0.0))
   assert isinstance(anomaly_std, xr.Dataset)
-  if configs.postprocess_anomaly_std:
-    anomaly_std = anomaly_std.arcomake.process(steps=configs.postprocess_anomaly_std)
-  # Computed once into a temporary store (removed with the registry; both groups at once, so
+  results = {
+    "climatology": climatology.drop_vars(indicators),
+    "anomaly_std": anomaly_std,
+    PROBABILITY_GROUP: climatology[indicators],
+  }
+  groups = {
+    group: results[group].assign_coords(
+      {name: c for name, c in static.items() if name not in results[group].coords}
+    )
+    for group in configs.groups()
+  }
+  for group, steps in configs.postprocess_steps().items():
+    if steps:
+      groups[group] = groups[group].arcomake.process(steps=steps)
+  # Computed once into a temporary store (removed with the registry; all groups at once, so
   # what they share is computed once), then copied.
   with TempDirectoryRegistry():
-    stage = staging.stage(
-      dict(zip(GROUPS, (climatology, anomaly_std), strict=True)), configs.save, configs.time_dim
-    )
+    stage = staging.stage(groups, configs.save, configs.time_dim)
     stage.write()
     staging.copy(
       stage,

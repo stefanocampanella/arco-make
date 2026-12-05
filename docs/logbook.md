@@ -1833,3 +1833,57 @@ nothing in the session (its writes went to forks never merged), and its retry gi
 output (`tests/test_cli.py`). After each piece the log gives what is copied and the time left
 (the copy logged nothing for its 15 minutes). The statistics stay one step: computing and
 copying in one process (maintainer, 1 Dec).
+
+### 5 Dec: zero-inflated variables in the climatology — events, probabilities, conditional statistics
+
+**The need** (maintainer, 5 Dec). Total precipitation and the sea-ice variables (concentration,
+and volume and velocities times concentration) are 0 on most days over much of the grid: their
+mean and standard deviation mix whether something happens with how much when it does. The
+statistics should give, for each such event, its probability, and the mean and standard
+deviation of the variables it concerns over the steps where it occurs, so that the mean can be
+recomputed as probability times conditional mean (e.g. wet-day probability times the mean
+precipitation of wet days). Configurable from the recipe; nothing specific to ARCO-OCEAN in
+arco-make.
+
+**The design.** A recipe's `[[events]]` each name a variable and a threshold (the event is
+`variable >= threshold`, the threshold included, as the usual definitions: ETCCDI's wet day,
+precipitation >= 1 mm; NSIDC's and OSI SAF's sea-ice extent, concentration >= 15 %) and the
+variables it conditions (`conditioned`; an event may condition other variables than its own:
+sea-ice volume and velocities on concentration, as a threshold on a velocity means nothing).
+`events.apply` transforms the input before either path: each event's indicator, a new variable
+named after the event (1 where it occurs, 0 where not, NaN where its variable is missing), and
+the conditioned variables NaN where it does not occur. The paths then compute every variable as
+before, unchanged kernels: the indicator's climatology, the window's weighted mean, is the
+probability Σ w n_E / Σ w n_valid, written to a third group, `probability`
+(`postprocess_probability` for its attributes; its variance dropped); the conditioned variables'
+climatology and anomaly std are those of the steps where it occurs, NaN in bins where it never
+does. So probability x conditional climatology = Σ w Σ_E x / Σ w n_valid, the climatology of the
+variable taken as 0 outside the event: the unconditional one only where the variable is 0
+outside it (not for drizzle below the threshold, nor sea-ice volume in cells below 15 %).
+Checked on synthetic data with leap days, gaps and a Gaussian window, for both paths, and
+graph against streaming end to end (`split_dims`, a 2D event conditioning a 3D variable).
+
+**Cost.** Each conditioned series reads the event's variable again (Dask reads both): at 0.25
+deg, with precipitation and the four sea-ice variables, about five more reads of a 2D variable
+(about 50 GB each), some 25 minutes on a 5.3 h computation; the `probability` group adds one 2D
+variable per event to the copy. An input read without Dask is put in its stored chunks first: a
+mask of one variable by another would read both whole. Recipes without events write and
+fingerprint as before (`exclude_defaults`).
+
+**On real data** (the 0.5 deg historical dataset, 1993-1996, its six 2D variables with a wet-day
+event on precipitation, `>= 0.001` m, and a sea-ice event on concentration, `>= 0.15`,
+conditioning the four sea-ice variables; local outputs): both paths agree (every group, at most
+a few float32 ulps; probabilities identical), probabilities in [0, 1] (NaN over land for sea ice,
+none for precipitation), conditional statistics NaN exactly where the probability is 0, and
+probability x conditional climatology equals the climatology recomputed with the variable taken
+as 0 outside the event (tropics for precipitation, the Arctic for concentration and volume: at
+most 1.2e-7 of the maximum). Precipitation's identity leaves out drizzle: there, p x
+conditional mean sums to 95.7 % of the unconditional climatology (concentration 99.8 %, volume
+99.95 %). Graph 68 s and 58 GB, streaming 53 s and 30 GB.
+
+**Attribute steps on series.** With two events, streaming failed: `assign_var_attrs` in
+`postprocess_probability` named both probabilities, and each series holds one (`KeyError`). Not
+the events': any step naming several variables failed so on any group (the recipes so far named
+`time` only, a coordinate of every series). The attribute steps (`streamed.ATTRIBUTE_STEPS`) now
+apply to the template only, whose attributes are the stored ones (those set on a series were
+dropped anyway); no other step reads attributes into values.
