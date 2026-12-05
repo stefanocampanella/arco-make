@@ -16,7 +16,7 @@ from arcomake.cli_utils import (
   read_configs,
   set_default_logger,
 )
-from arcomake.climatology import binning, graph, streamed
+from arcomake.climatology import binning, events, graph, streamed
 from arcomake.climatology.config import ClimatologyConfig
 from arcomake.dask_utils import (
   DaskSetupType,
@@ -106,6 +106,13 @@ def compute_climatology(
   checked: the time axis is sorted and every data variable has the time dimension. Both groups
   have `period` steps along time, the bin index (0 is Jan 1 for day-of-year bins).
 
+  Zero-inflated variables (precipitation, sea ice) take `[[events]]`: an event is `variable >=
+  threshold`; its probability per bin (the window's weighted share of the valid values where it
+  occurs) goes to a third group, `probability`, under the event's name, and the variables it
+  conditions get the climatology and anomaly std of the steps where it occurs (NaN in bins where
+  it never does). Probability × conditional climatology is the climatology of the variable taken
+  as 0 outside the event.
+
   Example::
 
     period = 365
@@ -114,6 +121,12 @@ def compute_climatology(
     window = 15
     weighting = "gaussian"
     weighting_scale = 3.0
+
+    [[events]]
+    name = "wet_day"
+    variable = "tp"
+    threshold = 0.001
+    conditioned = ["tp"]
   """
 
   # Set up logging.
@@ -144,6 +157,9 @@ def compute_climatology(
             raise ValueError(f"No data in the reference period {configs.reference_period}")
         if not dataset.data_vars:
           raise ValueError("Input dataset contains no data variables.")
+        # The events' indicators added, the variables they condition masked outside them.
+        if configs.events:
+          dataset = events.apply(dataset, configs.events, configs.time_dim)
         # The bins checked before the output is opened (streaming finds them in every series).
         binning.time_bins(dataset[configs.time_dim], configs.period, configs.bins)
         _compute_and_write(dataset, configs, output_path, label=label, streaming=streaming)

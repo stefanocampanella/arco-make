@@ -1833,3 +1833,39 @@ nothing in the session (its writes went to forks never merged), and its retry gi
 output (`tests/test_cli.py`). After each piece the log gives what is copied and the time left
 (the copy logged nothing for its 15 minutes). The statistics stay one step: computing and
 copying in one process (maintainer, 1 Dec).
+
+### 5 Dec: zero-inflated variables in the climatology — events, probabilities, conditional statistics
+
+**The need** (maintainer, 5 Dec). Total precipitation and the sea-ice variables (concentration,
+and volume and velocities times concentration) are 0 on most days over much of the grid: their
+mean and standard deviation mix whether something happens with how much when it does. The
+statistics should give, for each such event, its probability, and the mean and standard
+deviation of the variables it concerns over the steps where it occurs, so that the mean can be
+recomputed as probability times conditional mean (e.g. wet-day probability times the mean
+precipitation of wet days). Configurable from the recipe; nothing specific to ARCO-OCEAN in
+arco-make.
+
+**The design.** A recipe's `[[events]]` each name a variable and a threshold (the event is
+`variable >= threshold`, the threshold included, as the usual definitions: ETCCDI's wet day,
+precipitation >= 1 mm; NSIDC's and OSI SAF's sea-ice extent, concentration >= 15 %) and the
+variables it conditions (`conditioned`; an event may condition other variables than its own:
+sea-ice volume and velocities on concentration, as a threshold on a velocity means nothing).
+`events.apply` transforms the input before either path: each event's indicator, a new variable
+named after the event (1 where it occurs, 0 where not, NaN where its variable is missing), and
+the conditioned variables NaN where it does not occur. The paths then compute every variable as
+before, unchanged kernels: the indicator's climatology, the window's weighted mean, is the
+probability Σ w n_E / Σ w n_valid, written to a third group, `probability`
+(`postprocess_probability` for its attributes; its variance dropped); the conditioned variables'
+climatology and anomaly std are those of the steps where it occurs, NaN in bins where it never
+does. So probability x conditional climatology = Σ w Σ_E x / Σ w n_valid, the climatology of the
+variable taken as 0 outside the event: the unconditional one only where the variable is 0
+outside it (not for drizzle below the threshold, nor sea-ice volume in cells below 15 %).
+Checked on synthetic data with leap days, gaps and a Gaussian window, for both paths, and
+graph against streaming end to end (`split_dims`, a 2D event conditioning a 3D variable).
+
+**Cost.** Each conditioned series reads the event's variable again (Dask reads both): at 0.25
+deg, with precipitation and the four sea-ice variables, about five more reads of a 2D variable
+(about 50 GB each), some 25 minutes on a 5.3 h computation; the `probability` group adds one 2D
+variable per event to the copy. An input read without Dask is put in its stored chunks first: a
+mask of one variable by another would read both whole. Recipes without events write and
+fingerprint as before (`exclude_defaults`).

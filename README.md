@@ -44,7 +44,7 @@ A version's image stays as published: use it for production runs, which should n
 | `arco-make download RECIPE OUTPUT` | Downloads, processes and merges the datasets of a recipe into one Icechunk repository |
 | `arco-make validate RECIPE INPUT` | Checks a dataset: time axis, grid, missing values inside masks; `--start`/`--end` give the expected time axis, as to `download` |
 | `arco-make process RECIPE INPUT OUTPUT` | Applies recipe steps to a dataset (e.g. a time mean) |
-| `arco-make compute-climatology RECIPE INPUT OUTPUT` | Computes a periodic climatology and the standard deviation of the anomalies, the groups `climatology` and `anomaly_std` of one repository (`--streaming`: series apart, as many at a time as fit in memory) |
+| `arco-make compute-climatology RECIPE INPUT OUTPUT` | Computes a periodic climatology and the standard deviation of the anomalies, the groups `climatology` and `anomaly_std` of one repository (`--streaming`: series apart, as many at a time as fit in memory); with `[[events]]`, the events' probabilities too, in the group `probability` |
 | `arco-make steps` | Prints the reference of the processing steps ([docs/steps.md](docs/steps.md)) |
 
 Every command documents its options with `--help`. Paths may be local or fsspec URLs (e.g. `s3://`, `gs://`).
@@ -308,6 +308,30 @@ other keys are its arguments. See [docs/steps.md](docs/steps.md). The `process`,
 [`tests/data`](tests/data). A `compute-climatology` recipe also takes `[retries]`, as a download's: the
 statistics are copied into the output in pieces (a round of uploads of each variable), and a piece that
 fails with a transient error is written again; the log tells the progress after each piece.
+
+Zero-inflated variables (precipitation, sea ice) take `[[events]]` in a `compute-climatology` recipe. An
+event is `variable >= threshold`; its probability per bin (the window's weighted share of the valid values
+where it occurs) is written to a third group, `probability`, under the event's name (attributes from
+`[[postprocess_probability]]`), and the variables it conditions get the climatology and anomaly standard
+deviation of the steps where it occurs, NaN in bins where it never does:
+
+```toml
+[[events]]
+name = "wet_day"
+variable = "tp"
+threshold = 0.001          # m: 1 mm per day
+conditioned = ["tp"]
+
+[[events]]
+name = "sea_ice"
+variable = "siconc"
+threshold = 0.15
+conditioned = ["siconc", "sivol"]
+```
+
+The probability times the conditional climatology is the climatology of the variable taken as 0 outside
+the event: the unconditional climatology wherever the variable is 0 outside it (where the probability is
+0, read the product as 0). Recipes without events write and fingerprint as before.
 
 ## Guarantees
 

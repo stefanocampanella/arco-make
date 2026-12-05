@@ -40,8 +40,8 @@ from arcomake import icechunk_utils, provenance
 from arcomake.chunk_plan import Budget, detect_budget
 from arcomake.climatology import binning, kernels, staging
 from arcomake.climatology.config import (
-  GROUPS,
   METHOD_KEY,
+  PROBABILITY_GROUP,
   BinningType,
   ClimatologyConfig,
   WeightingType,
@@ -76,9 +76,10 @@ def _stream(
   on the whole axis belong to the graph path. Attributes they set are dropped: the stored ones are
   the template's.
   """
-  steps_of = dict(
-    zip(GROUPS, (configs.postprocess_climatology, configs.postprocess_anomaly_std), strict=True)
-  )
+  steps_of = configs.postprocess_steps()
+  # The events' indicators (`events.apply`): their climatology is their probability, alone in its
+  # group; their variance is not written.
+  indicators = [event.name for event in configs.events]
   split_dims = configs.split_dims or []
   unknown = [d for d in split_dims if d not in dataset.dims]
   if unknown:
@@ -91,8 +92,19 @@ def _stream(
     recipe=provenance.fingerprint(configs, exclude={"read", "retries"}),
   )
   template = _output_template(dataset, configs.period, configs.time_dim)
+  # Every group with every coordinate of the template, as the graph path writes them.
+  layouts = {
+    group: (template[indicators] if group == PROBABILITY_GROUP else template.drop_vars(indicators))
+    for group in steps_of
+  }
+  layouts = {
+    group: layout.assign_coords(
+      {name: c for name, c in template.coords.items() if name not in layout.coords}
+    )
+    for group, layout in layouts.items()
+  }
   groups = {
-    group: template.arcomake.process(steps=steps) if steps else template
+    group: layouts[group].arcomake.process(steps=steps) if steps else layouts[group]
     for group, steps in steps_of.items()
   }
   # One index of the split dimensions per chunk of the store (after the postprocess steps, which
@@ -119,14 +131,16 @@ def _stream(
   # The template's coordinates (time aside: a series' bins are its own), for the steps.
   coordinates = template.coords.to_dataset().drop_vars(configs.time_dim)
 
-  def write(results: tuple[xr.Dataset, xr.Dataset], at: dict[str, slice], label: str) -> None:
+  def write(results: dict[str, xr.Dataset], at: dict[str, slice], label: str) -> None:
+    """Write a series' results, by group, into its region of the temporary store."""
     writing = time.monotonic()
     # Explicit regions: "auto" maps a dimension without coordinate to index 0.
     region = {configs.time_dim: slice(0, configs.period)} | at
     # The template's coordinates at the series' index: a series carries only its variable's own
     # (`coverage_attrs` found no `depth` on a 2D variable's series). Dropped again before writing.
     around = coordinates.isel({d: s for d, s in at.items() if d in coordinates.dims})
-    for (group, steps), result in zip(steps_of.items(), results, strict=True):
+    for group, result in results.items():
+      steps = steps_of[group]
       if steps:
         result = result.assign_coords(
           around.drop_vars(list(result.coords), errors="ignore").coords
@@ -167,9 +181,12 @@ def _stream(
       time_dim=configs.time_dim,
       bins=configs.bins,
     )
+    if name in indicators:
+      write({PROBABILITY_GROUP: climatology}, at, f"{name} {index}")
+      return
     anomaly_std = np.sqrt(variance.clip(min=0.0))
     assert isinstance(anomaly_std, xr.Dataset)
-    write((climatology, anomaly_std), at, f"{name} {index}")
+    write({"climatology": climatology, "anomaly_std": anomaly_std}, at, f"{name} {index}")
 
   series = _series(dataset, split_dims)
   at_once = _series_at_once(dataset, series, configs.period, configs.time_dim, detect_budget())
