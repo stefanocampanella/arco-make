@@ -1869,3 +1869,21 @@ deg, with precipitation and the four sea-ice variables, about five more reads of
 variable per event to the copy. An input read without Dask is put in its stored chunks first: a
 mask of one variable by another would read both whole. Recipes without events write and
 fingerprint as before (`exclude_defaults`).
+
+**On real data** (the 0.5 deg historical dataset, 1993-1996, its six 2D variables with a wet-day
+event on precipitation, `>= 0.001` m, and a sea-ice event on concentration, `>= 0.15`,
+conditioning the four sea-ice variables; local outputs): both paths agree (every group, at most
+a few float32 ulps; probabilities identical), probabilities in [0, 1] (NaN over land for sea ice,
+none for precipitation), conditional statistics NaN exactly where the probability is 0, and
+probability x conditional climatology equals the climatology recomputed with the variable taken
+as 0 outside the event (tropics for precipitation, the Arctic for concentration and volume: at
+most 1.2e-7 of the maximum). Precipitation's identity leaves out drizzle: there, p x
+conditional mean sums to 95.7 % of the unconditional climatology (concentration 99.8 %, volume
+99.95 %). Graph 68 s and 58 GB, streaming 53 s and 30 GB.
+
+**Attribute steps on series.** With two events, streaming failed: `assign_var_attrs` in
+`postprocess_probability` named both probabilities, and each series holds one (`KeyError`). Not
+the events': any step naming several variables failed so on any group (the recipes so far named
+`time` only, a coordinate of every series). The attribute steps (`streamed.ATTRIBUTE_STEPS`) now
+apply to the template only, whose attributes are the stored ones (those set on a series were
+dropped anyway); no other step reads attributes into values.

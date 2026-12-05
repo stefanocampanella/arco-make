@@ -50,6 +50,13 @@ from arcomake.temporary_utils import TempDirectoryRegistry
 
 logger = logging.getLogger(__name__)
 
+# Steps that set attributes and nothing else: applied to the template, whose attributes are the
+# stored ones, and not to the series (their attributes are dropped), where a step naming several
+# variables (`assign_var_attrs`, one table per variable) would miss those of other series.
+ATTRIBUTE_STEPS = frozenset(
+  {"assign_attrs", "assign_var_attrs", "coverage_attrs", "drop_attrs", "drop_var_attrs"}
+)
+
 
 def compute(
   dataset: xr.Dataset, configs: ClimatologyConfig, output_path: str, *, label: str
@@ -68,13 +75,13 @@ def _stream(
 
   The groups' metadata and coordinates are written first, from a template with the postprocess
   steps applied; then every series is computed in memory (`_compute_series`), postprocessed and
-  written into its region, as many at a time as fit in memory (`_series_at_once`). Postprocess
-  steps therefore have to work on one series (attributes, renames, chunking), and keep each
+  written into its region, as many at a time as fit in memory (`_series_at_once`). Attribute steps
+  (`ATTRIBUTE_STEPS`) are applied to the template only: the stored attributes are its. The other
+  postprocess steps therefore have to work on one series (chunking, values), and keep each
   variable's dimensions. A series gets every coordinate of the template, sliced at its index of
   the split dimensions: steps reading coordinates find them, but along a split dimension they see
   the series' index only (one level, where the graph path has all), so steps whose values depend
-  on the whole axis belong to the graph path. Attributes they set are dropped: the stored ones are
-  the template's.
+  on the whole axis belong to the graph path.
   """
   steps_of = configs.postprocess_steps()
   # The events' indicators (`events.apply`): their climatology is their probability, alone in its
@@ -130,6 +137,11 @@ def _stream(
   }
   # The template's coordinates (time aside: a series' bins are its own), for the steps.
   coordinates = template.coords.to_dataset().drop_vars(configs.time_dim)
+  # The steps applied to each series: the attribute steps are left out (their attributes would be
+  # dropped, and they may name variables of other series).
+  series_steps = {
+    group: [s for s in steps if s.name not in ATTRIBUTE_STEPS] for group, steps in steps_of.items()
+  }
 
   def write(results: dict[str, xr.Dataset], at: dict[str, slice], label: str) -> None:
     """Write a series' results, by group, into its region of the temporary store."""
@@ -137,10 +149,10 @@ def _stream(
     # Explicit regions: "auto" maps a dimension without coordinate to index 0.
     region = {configs.time_dim: slice(0, configs.period)} | at
     # The template's coordinates at the series' index: a series carries only its variable's own
-    # (`coverage_attrs` found no `depth` on a 2D variable's series). Dropped again before writing.
+    # (a 2D variable's series has no `depth`). Dropped again before writing.
     around = coordinates.isel({d: s for d, s in at.items() if d in coordinates.dims})
     for group, result in results.items():
-      steps = steps_of[group]
+      steps = series_steps[group]
       if steps:
         result = result.assign_coords(
           around.drop_vars(list(result.coords), errors="ignore").coords

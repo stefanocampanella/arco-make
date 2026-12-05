@@ -295,6 +295,49 @@ def test_climatology_events_write_probabilities_and_conditional_statistics(tmp_p
   )
 
 
+@pytest.mark.parametrize("path", ["--streaming", "--graph"])
+def test_climatology_steps_may_name_variables_of_other_series(tmp_path: pathlib.Path, path: str):
+  """Steps naming several variables (`assign_var_attrs`, one table per variable: two events'
+  probabilities, two variables' climatologies) work on both paths: streaming applies the attribute
+  steps to the output's layout only, not to each series, which holds its own variable."""
+  time = pd.date_range("2019-01-01", "2021-01-01", freq="1D", inclusive="left")
+  rng = np.random.default_rng(5)
+  ds = xr.Dataset(
+    {
+      "a": (("time", "lat"), rng.uniform(0, 1, (time.size, 3)).astype("float32")),
+      "b": (("time", "lat"), rng.uniform(0, 1, (time.size, 3)).astype("float32")),
+    },
+    coords={"time": time, "lat": [0.0, 1.0, 2.0]},
+  )
+  ds.to_zarr(tmp_path / "in.zarr")
+  recipe = tmp_path / "recipe.toml"
+  recipe.write_text(
+    'period = 365\nbins = "day_of_year"\nwindow = 3\nweighting = "constant"\n\n'
+    '[[events]]\nname = "a_high"\nvariable = "a"\nthreshold = 0.5\nconditioned = ["a"]\n\n'
+    '[[events]]\nname = "b_high"\nvariable = "b"\nthreshold = 0.5\n\n'
+    '[read]\nengine = "zarr"\n\n'
+    '[[postprocess_climatology]]\nname = "assign_var_attrs"\n'
+    'a = {long_name = "mean of a where a >= 0.5"}\nb = {long_name = "mean of b"}\n\n'
+    '[[postprocess_probability]]\nname = "assign_var_attrs"\n'
+    'a_high = {long_name = "probability of a >= 0.5"}\n'
+    'b_high = {long_name = "probability of b >= 0.5"}\n\n'
+    "[save]\n"
+  )
+  output = tmp_path / "out.zarr"
+  source = str(tmp_path / "in.zarr")
+  result = run("compute-climatology", path, *THREADS, str(recipe), source, str(output))
+  assert result.exit_code == 0, result.output
+  climatology = open_output(output, "climatology")
+  probability = open_output(output, "probability")
+  assert climatology.a.attrs == {"long_name": "mean of a where a >= 0.5"}
+  assert climatology.b.attrs == {"long_name": "mean of b"}
+  assert probability.a_high.attrs == {"long_name": "probability of a >= 0.5"}
+  assert probability.b_high.attrs == {"long_name": "probability of b >= 0.5"}
+  assert np.nanmin(climatology.a.values) >= 0.5
+  p = probability.b_high.values
+  assert p.min() >= 0 and p.max() <= 1 and abs(p.mean() - 0.5) < 0.05
+
+
 def climatology_input(tmp_path: pathlib.Path, depth_coordinate: bool = True) -> pathlib.Path:
   time = pd.date_range("2019-01-01", "2021-01-01", freq="1D", inclusive="left")
   values = np.random.default_rng(2).standard_normal((time.size, 3, 4)).astype("float32")
