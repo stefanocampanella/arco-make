@@ -311,12 +311,15 @@ def _read_block(da: xr.DataArray, time_dim: str, target_bytes: float = 1e9) -> i
 
 
 def _output_template(dataset: xr.Dataset, period: int, time_dim: str) -> xr.Dataset:
-  """The outputs' layout, lazily (never computed): `period` bins along time, other dims kept."""
+  """The outputs' layout, lazily (never computed): `period` bins along time, other dims kept, and
+  each variable's attributes, as the graph path keeps them (the stored attributes are the
+  template's, after the postprocess steps; without them, the input's units and names were lost)."""
   data_vars = {}
   for name, var in dataset.data_vars.items():
     shape = tuple(period if d == time_dim else var.sizes[d] for d in var.dims)
     dtype = binning.output_dtype(var.dtype)
-    data_vars[name] = (var.dims, dask.array.zeros(shape, dtype=dtype, chunks=-1))
+    zeros = dask.array.zeros(shape, dtype=dtype, chunks=-1)
+    data_vars[name] = xr.Variable(var.dims, zeros, attrs=dict(var.attrs))
   coords = {
     name: coord.load() for name, coord in dataset.coords.items() if time_dim not in coord.dims
   }

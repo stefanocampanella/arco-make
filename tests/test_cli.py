@@ -187,8 +187,9 @@ def test_climatology_reference_period_and_day_of_year(tmp_path: pathlib.Path):
   ids=["chunks", "shards"],
 )
 def test_climatology_one_series_at_a_time(tmp_path: pathlib.Path, save: str, chunks, shards):
-  """`--streaming` writes the same outputs as one Dask graph, series by series (`split_dims`);
-  shards along the split dimensions are 1, like chunks."""
+  """`--streaming` writes the same outputs as one Dask graph, series by series (`split_dims`),
+  attributes included (the input variables', which streaming dropped); shards along the split
+  dimensions are 1, like chunks."""
   time = pd.date_range("2019-01-01", "2021-01-01", freq="1D", inclusive="left")
   rng = np.random.default_rng(0)
   ds = xr.Dataset(
@@ -198,6 +199,9 @@ def test_climatology_one_series_at_a_time(tmp_path: pathlib.Path, save: str, chu
     },
     coords={"time": time, "depth": [0.5, 1.5, 2.5], "lat": [0.0, 1.0, 2.0, 3.0]},
   )
+  ds.t3.attrs = {"long_name": "temperature", "units": "degC"}
+  ds.t2.attrs = {"long_name": "surface temperature", "units": "K"}
+  ds.depth.attrs = {"units": "m", "positive": "down"}
   ds.to_zarr(tmp_path / "in.zarr")
   common = (
     'period = 365\nbins = "day_of_year"\nwindow = 5\nweighting = "gaussian"\n'
@@ -217,7 +221,13 @@ def test_climatology_one_series_at_a_time(tmp_path: pathlib.Path, save: str, chu
   for graph, series in zip(outputs["graph"], outputs["series"], strict=True):
     xr.testing.assert_allclose(series, graph, rtol=1e-5)
     assert series.attrs == graph.attrs
+    for name in graph.variables:
+      assert series[name].attrs == graph[name].attrs, name
   assert outputs["series"][0].attrs["title"] == "clim"
+  climatology, anomaly_std = outputs["series"]
+  assert climatology.t3.attrs == anomaly_std.t3.attrs == ds.t3.attrs
+  assert climatology.t2.attrs == anomaly_std.t2.attrs == ds.t2.attrs
+  assert climatology.depth.attrs == ds.depth.attrs
   stored = open_output(tmp_path / "series.zarr", "climatology").t3.encoding
   assert stored["chunks"] == chunks and stored["shards"] == shards
 
