@@ -6,6 +6,30 @@ commands and their options, the layout of outputs, and the commit metadata that 
 that break: 1.0.0 will declare it stable, once a production dataset has been made with it. A version that
 changes what an unchanged recipe writes says so here.
 
+## 0.3.0 (2026-12-10)
+
+Zero-inflated variables in the climatology, and the attributes of the streaming path's statistics (pull
+requests #31 and #32; logbook, 5 and 6 Dec). **What an unchanged recipe writes changes with
+`--streaming`:** its statistics' variables now carry the input's attributes. Fingerprints do not change.
+Its image is `oras://ghcr.io/stefanocampanella/arco-make:v0.3.0`.
+
+- **Events of zero-inflated variables** (`[[events]]` in a climatology recipe, new). An event is `variable
+  >= threshold`, e.g. a wet day (`tp >= 0.001` m) or sea ice present (`siconc >= 0.15`). Its probability
+  per bin, weighted over the window like the climatology, goes to a third group of the output,
+  `probability`, named after the event, with its own `[[postprocess_probability]]` steps. The variables it
+  conditions (`conditioned`, its own variable or others: sea-ice volume and velocities on concentration)
+  keep their names in `climatology` and `anomaly_std`, but their statistics are those of the steps where
+  it occurs: NaN in bins where it never does. Probability × conditional climatology is the climatology of
+  the variable taken as 0 outside the event, which is the unconditional climatology only where the
+  variable is 0 there (not for drizzle below the threshold). A recipe that declares events does not load
+  in 0.2.2; recipes without them write as before and keep their fingerprint.
+- **With `--streaming`, the statistics keep the input variables' attributes** (units, names, standard
+  names), as `--graph` always did: the streaming path stored none. Attributes a recipe does not override
+  are the input's as they are, on both paths: its `postprocess_*` steps say what the statistics are.
+- **With `--streaming`, a postprocess step may name several variables** (`assign_var_attrs`, one table
+  per variable): it failed on each series, which holds its own variable only. The attribute steps now
+  apply to the output's layout only, whose attributes are the stored ones.
+
 ## 0.2.2 (2026-12-01)
 
 The climatology's copy into its output, after a production run lost its computing to one upload (pull
