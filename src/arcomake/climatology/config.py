@@ -29,6 +29,29 @@ BinningType = Literal["position", "day_of_year"]
 GROUPS = ("climatology", "anomaly_std")
 
 
+# The group of the events' probabilities, written when the recipe declares `[[events]]`.
+PROBABILITY_GROUP = "probability"
+
+
+class EventConfig(BaseModel):
+  """An event of a zero-inflated variable, `variable >= threshold` (a wet day, sea ice present):
+  its probability per bin is written to the group `probability` as `name`, and the statistics of
+  the variables in `conditioned` are computed over the steps where it occurs."""
+
+  model_config = ConfigDict(extra="forbid")
+
+  name: str = Field(min_length=1, description="The probability's variable in `probability`")
+  variable: str = Field(min_length=1, description="The variable compared with the threshold")
+  threshold: float = Field(allow_inf_nan=False, description="The event: variable >= threshold")
+  conditioned: list[str] = Field(
+    default_factory=list,
+    description=(
+      "Variables whose climatology and anomaly std are computed only where the event occurs"
+      " (NaN in bins where it never does); they keep their names"
+    ),
+  )
+
+
 # Commit metadata: how the statistics were computed ("graph" or "streaming").
 METHOD_KEY = "arcomake_method"
 
@@ -84,10 +107,19 @@ class ClimatologyConfig(BaseModel):
       " about without --streaming"
     ),
   )
+  events: list[EventConfig] = Field(
+    default_factory=list,
+    description=(
+      "Events of zero-inflated variables (e.g. wet days, sea ice present): their probabilities in"
+      " the group `probability`, and the statistics of the variables they condition computed"
+      " where they occur"
+    ),
+  )
   read: ReadConfig
   preprocess: list[ProcessingStepConfig] = Field(default_factory=list)
   postprocess_climatology: list[ProcessingStepConfig] = Field(default_factory=list)
   postprocess_anomaly_std: list[ProcessingStepConfig] = Field(default_factory=list)
+  postprocess_probability: list[ProcessingStepConfig] = Field(default_factory=list)
   save: SaveConfig
   # How often a piece of the copy into the output is written again after a transient error, and
   # how long an attempt may take (`staging.copy`); left out of the recipe's fingerprint, like a
@@ -111,3 +143,30 @@ class ClimatologyConfig(BaseModel):
     if self.bins == "day_of_year" and self.period != 365:
       raise ValueError(f'bins = "day_of_year" needs period = 365, got {self.period}')
     return self
+
+  @model_validator(mode="after")
+  def _events(self) -> "ClimatologyConfig":
+    names = [event.name for event in self.events]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+      raise ValueError(f"events {repeated} are declared more than once")
+    conditioned = [name for event in self.events for name in event.conditioned]
+    twice = sorted({name for name in conditioned if conditioned.count(name) > 1})
+    if twice:
+      raise ValueError(f"variables {twice} are conditioned by more than one event (or twice)")
+    if self.postprocess_probability and not self.events:
+      raise ValueError("postprocess_probability needs [[events]]: without them, no probability")
+    return self
+
+  def groups(self) -> tuple[str, ...]:
+    """The output's groups: `GROUPS`, and `PROBABILITY_GROUP` with events."""
+    return (*GROUPS, PROBABILITY_GROUP) if self.events else GROUPS
+
+  def postprocess_steps(self) -> dict[str, list[ProcessingStepConfig]]:
+    """The postprocess steps of each of the output's groups."""
+    steps = {
+      "climatology": self.postprocess_climatology,
+      "anomaly_std": self.postprocess_anomaly_std,
+      PROBABILITY_GROUP: self.postprocess_probability,
+    }
+    return {group: steps[group] for group in self.groups()}

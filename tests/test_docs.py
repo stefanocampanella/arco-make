@@ -30,12 +30,18 @@ def toml_examples() -> list[tuple[str, str]]:
 
 
 def test_readme_recipes_are_valid():
-  """The recipes shown in the README (a series, forecast runs) load as download recipes."""
+  """The recipes shown in the README (a series, forecast runs) load as download recipes, its
+  climatology events as tables of a climatology recipe."""
+  from arcomake.climatology import ClimatologyConfig
+
   readme = (ROOT / "README.md").read_text()
   examples = re.findall(r"```toml\n(.*?)```", readme, re.S)
-  assert len(examples) == 2
-  for example in examples:
+  assert len(examples) == 3
+  for example in examples[:2]:
     DownloadConfig.model_validate(tomllib.loads(example))
+  base = {"period": 365, "window": 1, "weighting": "constant", "read": {}, "save": {}}
+  configs = ClimatologyConfig.model_validate(base | tomllib.loads(examples[2]))
+  assert [event.name for event in configs.events] == ["wet_day", "sea_ice"]
 
 
 @pytest.mark.parametrize(("name", "example"), toml_examples())
