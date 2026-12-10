@@ -1887,3 +1887,16 @@ the events': any step naming several variables failed so on any group (the recip
 `time` only, a coordinate of every series). The attribute steps (`streamed.ATTRIBUTE_STEPS`) now
 apply to the template only, whose attributes are the stored ones (those set on a series were
 dropped anyway); no other step reads attributes into values.
+
+### 6 Dec: the statistics' variable attributes — streaming dropped them
+
+The 0.25 deg statistics, computed with `--streaming`, store no attribute of their variables
+(`climatology/tp.attrs == {}`: no units, names or standard names), where the graph path keeps
+the input's (its reductions keep them). Found comparing both paths on the 0.5 deg historical
+data (5 Dec). Streaming writes the attributes of its template, built from zeros
+(`streamed._output_template`) without them; the series' own are dropped. The template now
+carries each input variable's attributes, before the postprocess steps, so both paths store the
+same (tested, `test_climatology_one_series_at_a_time`). Global and coordinate attributes were
+the same already. What a recipe does not override is the input's as it is, on both paths: a
+standard name or `cell_methods` describing the daily values, on their mean and anomaly standard
+deviation; the recipe's `postprocess_*` steps say what the statistics are.
