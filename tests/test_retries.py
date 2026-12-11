@@ -145,6 +145,31 @@ def test_icechunk_kinds_of_the_network_are_transient():
   assert not is_transient(icechunk.StorageError("anything", "object-store"))
 
 
+# What icechunk raised in a copy of statistics (logbook, 11 Dec): a fork's snapshot reached the
+# store 10 minutes after its own time.
+SNAPSHOT_DRIFT = (
+  "session error: snapshot timestamp is invalid, please verify if the machine clock has drifted:"
+  " local clock: `2026-12-11 12:42:23.775281 UTC`, object store clock: `2026-12-11 12:52:25 UTC`"
+  "\n\ncontext:\n   0: icechunk::session::do_flush\n           with fork max_concurrent_nodes=1"
+)
+
+
+def test_an_icechunk_snapshot_that_reached_the_store_late_is_transient():
+  """Icechunk refuses a snapshot the store dates more than 10 minutes from its own time: a slow
+  upload, or a clock off (which fails every attempt). Its other timestamp error is not retried."""
+  import icechunk
+
+  late = icechunk.FormatError(SNAPSHOT_DRIFT, "snapshot-timestamp")
+  assert is_transient(late)
+  assert is_transient(raised_from(ValueError("dask task failed"), late))
+  ordering = "session error: invalid snapshot timestamp ordering. parent: `a`, child: `b` "
+  assert not is_transient(icechunk.FormatError(ordering, "snapshot-timestamp"))
+  assert not is_transient(icechunk.FormatError("deserialization error: x", "deserialization"))
+  # Only the error chain is read.
+  context = "deserialization error: x\n\ncontext:\n   0: snapshot timestamp is invalid"
+  assert not is_transient(icechunk.FormatError(context, "deserialization"))
+
+
 def test_an_icechunk_connection_refused_is_transient():
   """As icechunk raises it (one try, to a port nobody listens on)."""
   import socket

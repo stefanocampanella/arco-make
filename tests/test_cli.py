@@ -487,6 +487,63 @@ def test_climatology_copy_writes_a_failed_piece_again(
   assert recipes[0] == recipes[1]
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["graph", "streaming"])
+def test_climatology_copy_retries_a_snapshot_that_reached_the_store_late(
+  tmp_path: pathlib.Path, monkeypatch, caplog, streaming: bool
+):
+  """Each piece of the copy forks the session, and the copy ends with a commit: both upload a
+  snapshot, which icechunk refuses if it reached the store more than 10 minutes after its own
+  time. Either is written again (`[retries]`) and the output is the same: on 11 Dec a fork's
+  snapshot, 10 minutes on its way, ended a copy of statistics after 1.5 h of uploads."""
+  import logging
+
+  import dask
+  import icechunk
+
+  from arcomake import climatology
+  from tests.test_retries import SNAPSHOT_DRIFT
+
+  monkeypatch.setattr(climatology.command, "set_default_logger", lambda *a, **k: None)  # caplog
+  source = climatology_input(tmp_path)
+  extra = ('split_dims = ["depth"]\n' if streaming else "") + (
+    "[save]\nchunks = {time = 1, depth = 1}\nshards = {time = 73}\n"
+  )
+  monkeypatch.setenv("ARCOMAKE_UPLOAD_RATE", "1")  # one thread: 5 pieces along time per group
+  with dask.config.set({"array.chunk-size": "1KiB"}):
+    plain, plain_output = run_climatology(tmp_path, source, "plain", extra, streaming)
+    assert plain.exit_code == 0, plain.output
+    fork, commit = icechunk.session.Session.fork, icechunk.session.Session.commit
+    forks, commits = [], []
+
+    def late_fork(self):
+      forks.append(self)
+      if len(forks) == 3:  # the third piece, after two written
+        raise icechunk.FormatError(SNAPSHOT_DRIFT, "snapshot-timestamp")
+      return fork(self)
+
+    def late_commit(self, *args, **kwargs):
+      commits.append(self)
+      if len(commits) == 1:
+        raise icechunk.FormatError(SNAPSHOT_DRIFT, "snapshot-timestamp")
+      return commit(self, *args, **kwargs)
+
+    monkeypatch.setattr(icechunk.session.Session, "fork", late_fork)
+    monkeypatch.setattr(icechunk.session.Session, "commit", late_commit)
+    retries = '[retries]\nattempts = 2\nwait = "0s"\n'
+    with caplog.at_level(logging.INFO, logger="arcomake"):
+      retried, output = run_climatology(tmp_path, source, "retried", extra + retries, streaming)
+  assert retried.exit_code == 0, retried.output
+  assert len(forks) == 11 and len(commits) == 2
+  warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+  assert [w.split(":")[0] for w in warnings] == [
+    "Copy of climatology/t3 time [146, 219)",
+    "Commit of " + str(output),
+  ]
+  assert all("(transient: attempt 2/2 in 0:00:00)" in w for w in warnings)
+  for expected, written in zip(statistics(plain_output), statistics(output), strict=True):
+    xr.testing.assert_identical(written.load(), expected.load())
+
+
 def test_streaming_needs_no_worker_to_see_its_store(tmp_path: pathlib.Path, monkeypatch):
   """Streaming computes and copies in this process: its temporary store is not checked against
   a distributed client's workers (a node-local TMPDIR refused it under `mpi`)."""

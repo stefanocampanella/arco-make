@@ -234,7 +234,10 @@ def copy(
   `retries` says (the recipe's `[retries]`; `block_timeout` bounds each attempt of a piece): what
   it had uploaded never reaches the session, and the pieces before it stay. After each piece, the
   log tells how much is copied and how long the rest should take. On 1 Dec one upload that
-  outlasted its bound ended the run, written in one go, after 5.3 h of computing.
+  outlasted its bound ended the run, written in one go, after 5.3 h of computing. The commit is
+  retried the same way: like the fork each piece starts with, it uploads a snapshot, which
+  icechunk refuses if it reached the store late (on 11 Dec a fork's 10 minutes ended a copy of
+  1.5 h); a failed attempt leaves the session's changes as they were.
 
   The copy runs in this process, on local threads, at most `stage.threads`: Dask's distributed
   schedulers have no such setting, and every copy task holds a whole stored unit."""
@@ -275,7 +278,9 @@ def copy(
         f"{what} written ({count}/{len(pieces)}): {done / 2**30:.1f} of {total / 2**30:.1f} GiB"
         f" in {elapsed / 60:.0f} min, {elapsed / max(done, 1) * (total - done) / 60:.0f} min left"
       )
-  run.commit(session, label, metadata)
+  with_retries(
+    functools.partial(run.commit, session, label, metadata), retries, f"Commit of {run.path}"
+  )
   run.finish(save.retention())
 
 

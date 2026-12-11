@@ -1900,3 +1900,27 @@ same (tested, `test_climatology_one_series_at_a_time`). Global and coordinate at
 the same already. What a recipe does not override is the input's as it is, on both paths: a
 standard name or `cell_methods` describing the daily values, on their mean and anomaly standard
 deviation; the recipe's `postprocess_*` steps say what the statistics are.
+
+### 11 Dec: a snapshot that reached the store late ended a copy — retried
+
+**The failure.** A copy of statistics (`--streaming`, image 0.3.0, 60 pieces, 148 GiB before
+compression) ended at its 34th piece, after 1.5 h of uploads, with `icechunk.FormatError:
+session error: snapshot timestamp is invalid, please verify if the machine clock has drifted:
+local clock: 12:42:23, object store clock: 12:52:25`, called "not transient: no retry"; the
+temporary store went with the run, and the computing with it. The clock was right (synchronized,
+same second as the store's). Icechunk (2.3.1, `session.rs`) dates a snapshot before uploading
+it, then reads the date the store gives the object and refuses the snapshot if the two are more
+than 600 s apart: a guard against a drifted clock, which a slow upload trips as well. The
+snapshot was a fork's: `to_icechunk` forks the session at each piece, and a fork of a session
+with changes flushes them as an anonymous snapshot. The upload was slow at the time (a piece
+before had taken 19 minutes against 3, one of its uploads reset by the peer).
+
+**Retried** (`retries.ICECHUNK_SNAPSHOT_DRIFT`): an `icechunk.FormatError` with "snapshot
+timestamp is invalid" in its error chain is transient. It is raised before any branch moves, and
+a failed fork or commit leaves the session's changes as they were (icechunk resets them only on
+success), so the piece, or a download's block, is simply written again; a clock truly off fails
+every attempt and is raised after them. The same kind's other error (a snapshot older than its
+parent) is not retried. The copy's commit, which uploads a snapshot too, is now retried like its
+pieces (`staging.copy`; `block_timeout` bounds it, as a piece). Writing the arrays and
+coordinates forks nothing (no Dask), so it stays as it was. Tested with a fork and the commit
+each refused once (`test_climatology_copy_retries_a_snapshot_that_reached_the_store_late`).
