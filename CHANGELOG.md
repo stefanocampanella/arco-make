@@ -6,6 +6,21 @@ commands and their options, the layout of outputs, and the commit metadata that 
 that break: 1.0.0 will declare it stable, once a production dataset has been made with it. A version that
 changes what an unchanged recipe writes says so here.
 
+## 0.3.1 (2026-12-12)
+
+The climatology's copy into its output, after two production runs lost their computing to a snapshot
+that reached the store late (pull request #34; logbook, 11 Dec). What an unchanged recipe writes does not
+change, nor does its fingerprint. Its image is `oras://ghcr.io/stefanocampanella/arco-make:v0.3.1`.
+
+- **A snapshot that reached the store late is retried.** Icechunk refuses a snapshot that the store dates
+  more than 10 minutes after the snapshot's own time (`FormatError`, "snapshot timestamp is invalid"),
+  and an upload left unanswered gets there late: its attempt waits 10 minutes too before trying again. It
+  ended two copies of statistics, at the fork each piece starts with; it is now transient, and the piece
+  is written again as the recipe's `[retries]` says. The same kind's other error (a snapshot older than
+  its parent) is not retried.
+- **The copy's commit is retried** the same way: like a fork, it uploads a snapshot. A failed attempt
+  leaves the session's changes as they were.
+
 ## 0.3.0 (2026-12-10)
 
 Zero-inflated variables in the climatology, and the attributes of the streaming path's statistics (pull
