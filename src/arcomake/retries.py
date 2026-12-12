@@ -81,11 +81,13 @@ def _icechunk_transient(error: BaseException) -> bool:
 
 # Icechunk refuses a snapshot that the store dates more than 600 s away from the snapshot's own
 # time, taken before its upload (`session.rs`, 2.3.1: a guard against a drifted clock), with an
-# `icechunk.FormatError` of kind `snapshot-timestamp`. A snapshot whose upload took 10 minutes
-# fails it as well, the clock right: on 11 Dec it ended a copy of statistics after 1.5 h of
-# uploads, at the fork of one piece (logbook, 11 Dec). Worth another try: it is raised before any
-# branch moves, the session keeps its changes, and a clock truly off fails every attempt. The
-# same kind's other errors (a snapshot older than its parent) are not retried.
+# `icechunk.FormatError` of kind `snapshot-timestamp`. An upload of the snapshot left unanswered
+# fails it as well, the clock right: its attempt waits `icechunk_utils.WRITE_ATTEMPT_TIMEOUT_MS`
+# (600 s too), so the try that succeeds stores it a little past the bound. On 11 and 12 Dec it
+# ended two copies of statistics, each at the fork of one piece, 601 s late (logbook, 11 Dec).
+# Worth another try: it is raised before any branch moves, the session keeps its changes, and a
+# clock truly off fails every attempt. The same kind's other errors (a snapshot older than its
+# parent) are not retried.
 ICECHUNK_SNAPSHOT_DRIFT = "snapshot timestamp is invalid"
 
 

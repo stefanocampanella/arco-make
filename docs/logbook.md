@@ -1912,8 +1912,17 @@ same second as the store's). Icechunk (2.3.1, `session.rs`) dates a snapshot bef
 it, then reads the date the store gives the object and refuses the snapshot if the two are more
 than 600 s apart: a guard against a drifted clock, which a slow upload trips as well. The
 snapshot was a fork's: `to_icechunk` forks the session at each piece, and a fork of a session
-with changes flushes them as an anonymous snapshot. The upload was slow at the time (a piece
-before had taken 19 minutes against 3, one of its uploads reset by the peer).
+with changes flushes them as an anonymous snapshot.
+
+**Why 601 s.** The same failure ended the next copy, of the 0.25 deg statistics, at its sixth
+piece, 2 minutes into the copy, after 5.1 h of computing: 600 s plus about 1 s again. A
+repository opened to write bounds each attempt of a request at `WRITE_ATTEMPT_TIMEOUT_MS`, 600 s
+(long enough for a shard of 1.5 GiB while a few upload at once; a read timeout would cut
+uploads, logbook 21 Nov): an upload of the snapshot left unanswered (as on 28 Nov) waits all of
+it, and the try that follows stores the snapshot a second past icechunk's bound. So any
+snapshot upload left unanswered fails the run, whatever the clock. Not changed here: a shorter
+bound on attempts would keep one unanswered snapshot within icechunk's 600 s, but bounds the
+shards' uploads too (and the copy's threads, `staging.Upload.in_flight`).
 
 **Retried** (`retries.ICECHUNK_SNAPSHOT_DRIFT`): an `icechunk.FormatError` with "snapshot
 timestamp is invalid" in its error chain is transient. It is raised before any branch moves, and
