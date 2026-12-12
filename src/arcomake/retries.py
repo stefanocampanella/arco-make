@@ -79,6 +79,22 @@ def _icechunk_transient(error: BaseException) -> bool:
   return any(text in chain for text in ICECHUNK_TRANSIENT)
 
 
+# Icechunk refuses a snapshot that the store dates more than 600 s away from the snapshot's own
+# time, taken before its upload (`session.rs`, 2.3.1: a guard against a drifted clock), with an
+# `icechunk.FormatError` of kind `snapshot-timestamp`. An upload of the snapshot left unanswered
+# fails it as well, the clock right: its attempt waits `icechunk_utils.WRITE_ATTEMPT_TIMEOUT_MS`
+# (600 s too), so the try that succeeds stores it a little past the bound. On 11 and 12 Dec it
+# ended two copies of statistics, each at the fork of one piece, 601 s late (logbook, 11 Dec).
+# Worth another try: it is raised before any branch moves, the session keeps its changes, and a
+# clock truly off fails every attempt. The same kind's other errors (a snapshot older than its
+# parent) are not retried.
+ICECHUNK_SNAPSHOT_DRIFT = "snapshot timestamp is invalid"
+
+
+def _icechunk_snapshot_drift(error: BaseException) -> bool:
+  return ICECHUNK_SNAPSHOT_DRIFT in str(error).split("\ncontext:", 1)[0]
+
+
 # Exit status of a download whose block outlasted `[retries] block_timeout` (as coreutils'
 # `timeout`): the block is not committed, `--resume` writes it again.
 BLOCK_TIMEOUT_EXIT = 124
@@ -150,7 +166,8 @@ def _status(error: BaseException) -> int | None:
 def is_transient(error: BaseException) -> bool:
   """Whether `error` (or an error it comes from) is worth another try: a timeout, a dropped or
   refused connection, an HTTP answer of `TRANSIENT_STATUSES`, a chunk that does not decompress
-  (`DECOMPRESSION_ERRORS`), or an icechunk storage error of the network (`ICECHUNK_TRANSIENT`)."""
+  (`DECOMPRESSION_ERRORS`), an icechunk storage error of the network (`ICECHUNK_TRANSIENT`), or
+  icechunk's refusal of a snapshot that reached the store late (`ICECHUNK_SNAPSHOT_DRIFT`)."""
   for cause in _causes(error):
     if isinstance(cause, TimeoutError | asyncio.TimeoutError | socket.timeout | ConnectionError):
       return True
@@ -177,6 +194,8 @@ def is_transient(error: BaseException) -> bool:
     ):
       return True
     if name == "icechunk.StorageError" and _icechunk_transient(cause):
+      return True
+    if name == "icechunk.FormatError" and _icechunk_snapshot_drift(cause):
       return True
     if _status(cause) in TRANSIENT_STATUSES:
       return True
