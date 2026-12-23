@@ -30,7 +30,7 @@ A container image (with ecCodes built from source, without MPI) is published on 
 Registry for each version, tagged as the version (`v0.3.1`), and for the tip of `master`, as `latest`:
 
 ```bash
-apptainer exec oras://ghcr.io/stefanocampanella/arco-make:v0.3.1 arco-make download --help
+apptainer exec oras://ghcr.io/stefanocampanella/arco-make:v0.4.0 arco-make download --help
 ```
 
 A version's image stays as published: use it for production runs, which should not change with

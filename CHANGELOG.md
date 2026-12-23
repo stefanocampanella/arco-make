@@ -6,6 +6,18 @@ commands and their options, the layout of outputs, and the commit metadata that 
 that break: 1.0.0 will declare it stable, once a production dataset has been made with it. A version that
 changes what an unchanged recipe writes says so here.
 
+## 0.4.0 (2026-12-23)
+
+The climatology leaves arco-make: its only user, moby-dick, computes its own. **A breaking change for
+climatology recipes, which no longer run**; `download`, `process` and `validate` write what they wrote, and
+their fingerprints do not change. Its image is `oras://ghcr.io/stefanocampanella/arco-make:v0.4.0`.
+
+- **`compute-climatology` is removed**, with its recipes (`[[events]]`, `[[postprocess_climatology]]`, ...).
+  Version 0.3.1 and its image remain, to reproduce what they wrote.
+- **`ARCOMAKE_UPLOAD_RATE` and `ARCOMAKE_UPLOAD_MARGIN` are no longer settings**: only the climatology's copy
+  read them. A settings file that has them gets the warning for unknown keys.
+- numba is no longer a direct dependency (xarray-regrid still requires it).
+
 ## 0.3.1 (2026-12-12)
 
 The climatology's copy into its output, after two production runs lost their computing to a snapshot
