@@ -1933,3 +1933,20 @@ parent) is not retried. The copy's commit, which uploads a snapshot too, is now 
 pieces (`staging.copy`; `block_timeout` bounds it, as a piece). Writing the arrays and
 coordinates forks nothing (no Dask), so it stays as it was. Tested with a fork and the commit
 each refused once (`test_climatology_copy_retries_a_snapshot_that_reached_the_store_late`).
+
+### 23 Dec: the climatology leaves arco-make
+
+**Why** (maintainer, 23 Dec). Its only user, moby-dick, now normalizes its data another way: anomalies from
+a climatology with a linear trend, fitted on its own training years, scaled per variable and level. The
+statistics it needs depend on its periods and choices, so they belong to it, computed from a local copy of
+ARCO-OCEAN. The code here was general (events, windows, two execution paths, postprocessing, a staged copy
+into a remote repository): 1,859 lines moby-dick replaces with one module.
+
+**Removed:** the command `compute-climatology` and the package `climatology`; what only it used:
+`dataset_utils.write_tree`, `Run.write_groups`, `icechunk_utils.create_group`, `write_region` and `empty`,
+the settings `ARCOMAKE_UPLOAD_RATE` and `ARCOMAKE_UPLOAD_MARGIN` (a settings file that still has them gets the
+warning for unknown keys), and the direct dependency on numba (xarray-regrid still brings it). The test of
+`--dask-setup mpi` under `mpirun` now runs `process`.
+
+**Kept:** 0.3.1 and its image, with which the published statistics were made; `drop_var_attrs` and the other
+steps, for any recipe.

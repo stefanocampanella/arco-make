@@ -14,7 +14,7 @@ import pytest
 import xarray as xr
 from click.testing import CliRunner
 
-from arcomake import cli, climatology, icechunk_utils, provenance
+from arcomake import cli, icechunk_utils, provenance
 from arcomake.dataset_utils import write_output
 from tests.conftest import render_recipe
 
@@ -85,31 +85,6 @@ def test_a_checkout_gives_its_git_commit(monkeypatch, tmp_path):
   if commit is None:
     pytest.skip("not a git checkout")
   assert len(commit.removesuffix("-dirty")) == 40
-
-
-@pytest.mark.parametrize("split", [False, True])
-def test_climatology_outputs_record_provenance_and_recipe(tmp_path: pathlib.Path, split: bool):
-  """Both paths of `compute-climatology` (one graph, one series at a time)."""
-  time = np.arange("2020-01-01", "2021-01-01", dtype="datetime64[D]").astype("datetime64[ns]")
-  values = np.random.default_rng(0).standard_normal((time.size, 2)).astype("float32")
-  source = tmp_path / "in.zarr"
-  xr.Dataset({"x": (("time", "depth"), values)}, coords={"time": time}).to_zarr(source)
-  recipe = tmp_path / "climatology.toml"
-  recipe.write_text(
-    'period = 365\nbins = "day_of_year"\nwindow = 1\nweighting = "constant"\n'
-    + ('split_dims = ["depth"]\n' if split else "")
-    + '\n[read]\nengine = "zarr"\n\n[save]\n'
-  )
-  output = tmp_path / "statistics.zarr"
-  path = ["--streaming"] if split else []
-  args = ["compute-climatology", *path, "--dask-setup", "threads", str(recipe), str(source)]
-  result = CliRunner().invoke(cli, [*args, str(output)])
-  assert result.exit_code == 0, result.output
-  (snapshot,) = commits(output)
-  assert snapshot.metadata[provenance.PROVENANCE_KEY] == provenance.environment()
-  assert len(snapshot.metadata[icechunk_utils.RECIPE_KEY]) == 16
-  # How they were computed: the recipe does not say (--streaming does).
-  assert snapshot.metadata[climatology.METHOD_KEY] == ("streaming" if split else "graph")
 
 
 def test_no_commit_of_another_repository(monkeypatch, tmp_path):

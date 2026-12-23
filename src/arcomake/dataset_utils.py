@@ -83,8 +83,7 @@ class ReadConfig(OpenDatasetArguments):
 
   engine: EngineType | None = None
   chunks: ChunksConfig | None = None
-  # A group of the input (Zarr, Icechunk, netCDF), e.g. "climatology" of a compute-climatology
-  # output (its groups: `climatology.GROUPS`).
+  # A group of the input (Zarr, Icechunk, netCDF).
   group: str | None = None
 
 
@@ -1251,45 +1250,3 @@ def write_output(
     shard_order=configs.shard_order,
     recipe=recipe,
   )
-
-
-def write_tree(
-  groups: Mapping[str, xr.Dataset],
-  destination: "str | pathlib.Path | icechunk_utils.Run",
-  configs: SaveConfig,
-  *,
-  label: str,
-  recipe: str | None = None,
-  metadata: Mapping[str, Any] | None = None,
-) -> str:
-  """Write datasets into the groups of one repository (a DataTree; under `[save] group`, if
-  set), each with the layout of `[save]`, in one commit of a run named `label`
-  (`icechunk_utils.Run`; with `metadata`), which replaces what the repository held; `main` moves
-  to it once all are written. Returns the new tip of `main`. `destination` is a repository's
-  path, or a run opened before the data were computed (it carries the recipe's fingerprint), so
-  that a version promoted meanwhile is not replaced (`PromotionError`).
-
-  Each group is computed by its own write: work they share is done again for each (Dask
-  optimizes each write on its own and fuses a shared task into each), so compute it first (the
-  climatology writes its groups from a temporary store).
-
-  Raises:
-    icechunk_utils.PromotionError: if `main` changed meanwhile (the run stays on its branch).
-  """
-  if isinstance(destination, icechunk_utils.Run):
-    if recipe is not None:
-      raise ValueError("write_tree: a run carries its recipe's fingerprint (`Run(recipe=...)`)")
-    run = destination
-  else:
-    path = _check_output_path(destination)
-    run = icechunk_utils.Run(path, configs.storage_options, label, recipe=recipe)
-  logger.info(f"Writing groups {list(groups)} to {run.path} ({label}) with {configs}")
-  parent = "" if configs.group is None else f"{configs.group}/"
-  run.write_groups(
-    {f"{parent}{name}": prepare_for_writing(dataset, configs) for name, dataset in groups.items()},
-    message=label,
-    align_chunks=True,
-    shard_order=configs.shard_order,
-    metadata=metadata,
-  )
-  return run.finish(configs.retention())

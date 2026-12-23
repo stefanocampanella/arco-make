@@ -48,12 +48,12 @@ S3_OPTIONS = {"profile", "region", "endpoint_url", "anon", "network_stream_timeo
 STREAM_TIMEOUT = 5
 # Milliseconds a read may wait for a connection, and for its answer to begin, before it is
 # retried (`MAX_TRIES` tries in all, icechunk's default, with growing waits). The stream timeout
-# only covers answers in progress: without these, a read of the climatology's input waited 985 s
+# only covers answers in progress: without these, a read waited 985 s
 # for an answer, and one to a server that never answers waits forever. Only for repositories
 # opened to read (`open_repository`): an upload's answer begins once its body is sent, so a read
 # timeout cut every try of a 1.6 GB shard (logbook, 21 Nov). Repositories opened to write (their
 # runs read too) bound each attempt instead, long enough for an upload of a shard while few
-# upload at once (the climatology's copy: `staging._copy_threads`). They apply only to a storage
+# upload at once. They apply only to a storage
 # that has served no request yet (see `_settings`).
 CONNECT_TIMEOUT_MS = 10_000
 READ_TIMEOUT_MS = 5_000
@@ -411,41 +411,6 @@ class PromotionError(RuntimeError):
   """`main` changed during a run: its output was not promoted (it stays on the run's branch)."""
 
 
-def empty(session: Any) -> None:
-  """Remove what a writable session's repository holds (its root group, empty again), as a write
-  in mode "w" at the root does: writes in mode "w" into groups replace only their group."""
-  zarr.open_group(session.store, mode="w")
-
-
-def create_group(
-  session: Any, dataset: xr.Dataset, group: str, shard_order: sharding.ShardOrder = sharding.DEFAULT
-) -> None:
-  """Write `group` (replaced) of a writable session with the arrays of `dataset` and the values of
-  its coordinates; its data variables' values are left to `write_region`, piece by piece."""
-  with sharding.write_order(shard_order):
-    sharding.create_arrays(dataset, session.store, mode="w", group=group)
-    # Writing the metadata leaves coordinates not in Dask unwritten.
-    to_icechunk(dataset.drop_vars(list(dataset.data_vars)), session, mode="r+", group=group)
-
-
-def write_region(
-  session: Any,
-  dataset: xr.Dataset,
-  group: str,
-  region: Mapping[str, slice],
-  *,
-  shard_order: sharding.ShardOrder = sharding.DEFAULT,
-) -> None:
-  """Write the values of `dataset`'s variables (no coordinates) into `region` of the arrays of
-  `group` (`create_group`), the whole arrays if `region` is empty. Dask chunks that straddle stored
-  chunks are rechunked to fit them. A region written again replaces what was written there; a
-  write that fails leaves the session as it was, but for values not in Dask."""
-  with sharding.write_order(shard_order):
-    to_icechunk(
-      dataset, session, mode="r+", group=group, region=dict(region) or None, align_chunks=True
-    )
-
-
 def _write_into(
   session: Any,
   dataset: xr.Dataset,
@@ -616,23 +581,6 @@ class Run:
         align_chunks=align_chunks,
       )
     _write_index_value(index, dataset[dim], keep)
-    return self.commit(session, message, metadata)
-
-  def write_groups(
-    self,
-    groups: Mapping[str, xr.Dataset],
-    *,
-    message: str,
-    align_chunks: bool = False,
-    shard_order: sharding.ShardOrder = sharding.DEFAULT,
-    metadata: Mapping[str, Any] | None = None,
-  ) -> str:
-    """Write each dataset into its group (a DataTree; see `write` for the layout), all in one
-    commit of the run, which holds nothing else (what an existing repository held goes)."""
-    session = self.session()
-    empty(session)
-    for group, dataset in groups.items():
-      _write_into(session, dataset, "w", None, group, align_chunks, shard_order)
     return self.commit(session, message, metadata)
 
   def last_block(self) -> str | None:

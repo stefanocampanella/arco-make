@@ -6,7 +6,6 @@ import click
 
 import arcomake.xarray_accessors  # noqa: F401  (registers the `Dataset.arcomake` accessor)
 from arcomake import settings
-from arcomake.climatology import compute_climatology
 from arcomake.download import download
 from arcomake.process import process
 from arcomake.steps import render_reference
@@ -38,7 +37,6 @@ def steps_reference():
 
 cli.add_command(download)
 cli.add_command(process)
-cli.add_command(compute_climatology)
 cli.add_command(validate)
 cli.add_command(steps_reference)
 
