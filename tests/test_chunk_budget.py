@@ -35,7 +35,7 @@ def test_the_limit_is_detected(monkeypatch: pytest.MonkeyPatch):
     assert detect_budget() == Budget(64 * GB, 12, "detected")
 
 
-def test_the_limit_of_the_settings_is_used_by_every_command(monkeypatch: pytest.MonkeyPatch):
+def test_the_limit_of_the_settings_is_used_without_the_option(monkeypatch: pytest.MonkeyPatch):
   """`ARCOMAKE_MEMORY_LIMIT` sets the budget wherever it is detected, not only as the envvar of
   `download`'s option."""
   monkeypatch.setenv("ARCOMAKE_MEMORY_LIMIT", "40GB")
