@@ -110,7 +110,7 @@ def test_download_part_read_error_fails(source: str):
   ],
 )
 def test_read_table_read_error_fails(read_table: str, source: str, tmp_path: pathlib.Path):
-  """The `[read]` table of `process` (and `validate`, `compute-climatology`) follows the rule."""
+  """The `[read]` table of `process` (and `validate`) follows the rule."""
   recipe = tmp_path / "process.toml"
   recipe.write_text(f'[read]\n{read_table}\n\n[[process]]\nname = "mean"\ndim = "time"\n')
   fail_reads_of_hour_3()

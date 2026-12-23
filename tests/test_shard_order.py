@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Stefano Campanella
 # SPDX-License-Identifier: MIT
 """`[save] shard_order`: the physical order of the chunks inside shards, read back from the
-shards' indexes, for arrays created by a write and appended to, written into sessions, and
-written region by region (the climatology's series)."""
+shards' indexes, for arrays created by a write and appended to, and written into
+sessions."""
 
 import asyncio
 import pathlib
@@ -10,17 +10,15 @@ import pickle
 import subprocess
 import sys
 
-import icechunk
 import numpy as np
 import pandas as pd
 import pydantic
 import pytest
 import xarray as xr
 import zarr
-from click.testing import CliRunner
 from zarr.core.buffer import default_buffer_prototype
 
-from arcomake import cli, icechunk_utils, sharding
+from arcomake import icechunk_utils, sharding
 from arcomake.dataset_utils import SaveConfig, write_output
 
 LAYOUT = {"chunks": {"time": 1, "depth": 1}, "shards": {"time": 4, "depth": -1}}
@@ -85,34 +83,6 @@ def test_shards_of_created_and_appended_arrays_follow_the_order(tmp_path: pathli
     for k, p in outputs.items()
   }
   assert metadata["morton"] == metadata[order]
-
-
-@pytest.mark.parametrize("split", ["", 'split_dims = ["lat"]\n'], ids=["graph", "series"])
-def test_climatology_shards_follow_the_order(tmp_path: pathlib.Path, split: str):
-  """Both ways of `compute-climatology` (one graph, or series written region by region)."""
-  time = pd.date_range("2019-01-01", periods=730, freq="1D")
-  values = np.random.default_rng(0).random((time.size, 1, 2))
-  ds = xr.Dataset(
-    {"x": (("time", "lat", "lon"), values)},
-    coords={"time": time, "lat": [0.0], "lon": [0.0, 1.0]},
-  )
-  write_output(ds, tmp_path / "in.zarr", message="input")
-  recipe = tmp_path / "clim.toml"
-  recipe.write_text(
-    f'period = 365\nwindow = 1\nweighting = "constant"\n{split}[read]\nengine = "icechunk"\n\n'
-    "[save]\nchunks = {time = 73, lat = 1, lon = 1}\nshards = {time = -1, lat = 1, lon = -1}\n"
-    'shard_order = "lexicographic"\n'
-  )
-  output = tmp_path / "statistics.zarr"
-  args = [str(recipe), str(tmp_path / "in.zarr"), str(output)]
-  path = ["--streaming"] if split else []
-  result = CliRunner().invoke(cli, ["compute-climatology", *path, "--dask-setup", "threads", *args])
-  assert result.exit_code == 0, result.output
-  assert icechunk.Repository.exists(icechunk_utils.storage(output))
-  for group in ("climatology", "anomaly_std"):
-    assert np.array_equal(
-      physical_order(output, f"{group}/x", (0, 0, 0)), expected("lexicographic", (5, 1, 2))
-    )
 
 
 def test_the_order_travels_to_other_processes(tmp_path: pathlib.Path):

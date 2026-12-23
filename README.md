@@ -2,8 +2,7 @@
 
 Arco-make prepares Analysis-Ready Cloud-Optimized (ARCO) timeseries datasets in Zarr from individual data
 sources. It works from *recipes*: TOML files that say where each source is, how to process it (regridding,
-resampling, masks, renaming...), and how to store the result. It also computes statistics of the result,
-such as a climatology, for standardizing the inputs of data-driven models.
+resampling, masks, renaming...), and how to store the result.
 
 It was built to produce [ARCO-OCEAN](https://github.com/stefanocampanella/arco-ocean), whose
 recipes live in that repository.
@@ -44,11 +43,10 @@ A version's image stays as published: use it for production runs, which should n
 | `arco-make download RECIPE OUTPUT` | Downloads, processes and merges the datasets of a recipe into one Icechunk repository |
 | `arco-make validate RECIPE INPUT` | Checks a dataset: time axis, grid, missing values inside masks; `--start`/`--end` give the expected time axis, as to `download` |
 | `arco-make process RECIPE INPUT OUTPUT` | Applies recipe steps to a dataset (e.g. a time mean) |
-| `arco-make compute-climatology RECIPE INPUT OUTPUT` | Computes a periodic climatology and the standard deviation of the anomalies, the groups `climatology` and `anomaly_std` of one repository (`--streaming`: series apart, as many at a time as fit in memory); with `[[events]]`, the events' probabilities too, in the group `probability` |
 | `arco-make steps` | Prints the reference of the processing steps ([docs/steps.md](docs/steps.md)) |
 
 Every command documents its options with `--help`. Paths may be local or fsspec URLs (e.g. `s3://`, `gs://`).
-The usual workflow is `download`, then `validate` and `compute-climatology`.
+The usual workflow is `download`, then `validate`.
 
 ## Settings and credentials
 
@@ -78,14 +76,9 @@ settings are ignored with a warning naming the key; a file other users can read,
 named by `ARCOMAKE_RC`, is reported. Also accepted: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL`, the `ECCODES_*`
 paths, and `COPERNICUSMARINE_MAX_POOL_CONNECTIONS` (connections per Copernicus Marine client, a
-positive integer; by default Dask's thread count, at least the toolbox's own default of 10), and
-`ARCOMAKE_MEMORY_LIMIT` (the memory budget of every command, e.g. `100GB`: `download`'s chunks,
-the climatology's series and copy; `download --memory-limit` overrides it), and
-`ARCOMAKE_UPLOAD_RATE` and `ARCOMAKE_UPLOAD_MARGIN` (the upload rate to the output's storage, all
-uploads together, e.g. `20MB` per second, and how many times longer an upload may take: the
-climatology's copy uploads as many stored units at once as end well within the storage's bound on
-an attempt; by default 20 MB/s and 2). A
-recipe's `storage_options` (e.g. `profile`) override `AWS_PROFILE`. Runs with `s3://`
+positive integer; by default Dask's thread count, at least the toolbox's own default of 10) and
+`ARCOMAKE_MEMORY_LIMIT` (the memory budget of every command, e.g. `100GB`: `download`'s chunks;
+`download --memory-limit` overrides it). A recipe's `storage_options` (e.g. `profile`) override `AWS_PROFILE`. Runs with `s3://`
 paths or Copernicus Marine parts (both use botocore) fail at once if the AWS profile does not
 exist.
 
@@ -267,7 +260,7 @@ is written whole by one task.
 Every output is an [Icechunk](https://icechunk.io) repository (Zarr format 3 with versions): a local
 directory, an `s3://` or a `gs://` URL. Every run writes on a branch of its own (`run/<command>-<start
 time>`), in commits: one per block for `download` (its message names the block's interval), one for
-`process` and `compute-climatology` (both groups). Each commit's metadata (not its message)
+`process`. Each commit's metadata (not its message)
 record what made it: `arcomake_recipe`, a hash of the recipe, and `arcomake_provenance`, arco-make's
 version and commit, the Python and operating system, the machine's CPUs and memory, the versions of
 the packages that decide the values and a hash of every installed package (no host name nor path);
@@ -290,8 +283,8 @@ cannot honour are an error, before any download. In `[save]`:
   required in download recipes, whose chunks for reading are planned for each machine.
 - `shards`, in the same form, group whole chunks into one stored object each (Zarr v3 sharding):
   fewer, larger objects, while readers still fetch single chunks. Without `shards`, every chunk is an
-  object. Dask chunks may not straddle shards when writing (`download` rechunks them; `process` and
-  `compute-climatology` refuse them).
+  object. Dask chunks may not straddle shards when writing (`download` rechunks them; `process`
+  refuses them).
 - `shard_order` is the order of the chunks inside each shard: `"morton"` (zarr's default),
   `"lexicographic"` (C order over the chunk grid: with chunks of one time step and one level,
   a time step's levels lie next to each other, so a whole depth profile is read in few requests)
@@ -303,35 +296,9 @@ cannot honour are an error, before any download. In `[save]`:
   variable.
 
 Each step is a table whose `name` is a step of arco-make or one of a few `xarray.Dataset` methods; the
-other keys are its arguments. See [docs/steps.md](docs/steps.md). The `process`, `validate` and
-`compute-climatology` recipes have the same `[read]`, step and `[save]` tables; see the other samples in
-[`tests/data`](tests/data). A `compute-climatology` recipe also takes `[retries]`, as a download's: the
-statistics are copied into the output in pieces (a round of uploads of each variable), and a piece that
-fails with a transient error is written again; the log tells the progress after each piece.
-
-Zero-inflated variables (precipitation, sea ice) take `[[events]]` in a `compute-climatology` recipe. An
-event is `variable >= threshold`; its probability per bin (the window's weighted share of the valid values
-where it occurs) is written to a third group, `probability`, under the event's name (attributes from
-`[[postprocess_probability]]`), and the variables it conditions get the climatology and anomaly standard
-deviation of the steps where it occurs, NaN in bins where it never does:
-
-```toml
-[[events]]
-name = "wet_day"
-variable = "tp"
-threshold = 0.001          # m: 1 mm per day
-conditioned = ["tp"]
-
-[[events]]
-name = "sea_ice"
-variable = "siconc"
-threshold = 0.15
-conditioned = ["siconc", "sivol"]
-```
-
-The probability times the conditional climatology is the climatology of the variable taken as 0 outside
-the event: the unconditional climatology wherever the variable is 0 outside it (where the probability is
-0, read the product as 0). Recipes without events write and fingerprint as before.
+other keys are its arguments. See [docs/steps.md](docs/steps.md). The `process` and `validate`
+recipes have the same `[read]`, step and `[save]` tables; see the other samples in
+[`tests/data`](tests/data).
 
 ## Guarantees
 

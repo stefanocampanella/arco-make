@@ -36,8 +36,8 @@ def test_the_limit_is_detected(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_the_limit_of_the_settings_is_used_by_every_command(monkeypatch: pytest.MonkeyPatch):
-  """`ARCOMAKE_MEMORY_LIMIT` reached only `download` (its option's envvar): the climatology sized
-  its series and copy threads for the whole machine."""
+  """`ARCOMAKE_MEMORY_LIMIT` sets the budget wherever it is detected, not only as the envvar of
+  `download`'s option."""
   monkeypatch.setenv("ARCOMAKE_MEMORY_LIMIT", "40GB")
   monkeypatch.setattr(distributed.system, "MEMORY_LIMIT", 64 * GB)
   with dask.config.set(scheduler="threads", num_workers=4):
