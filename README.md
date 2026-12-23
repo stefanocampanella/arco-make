@@ -27,7 +27,7 @@ Dask clusters over the ranks of an MPI job (`--dask-setup mpi`) need the `mpi` e
 libraries; build mpi4py from source for another MPI).
 
 A container image (with ecCodes built from source, without MPI) is published on the GitHub Container
-Registry for each version, tagged as the version (`v0.3.1`), and for the tip of `master`, as `latest`:
+Registry for each version, tagged as the version (`v0.4.0`), and for the tip of `master`, as `latest`:
 
 ```bash
 apptainer exec oras://ghcr.io/stefanocampanella/arco-make:v0.4.0 arco-make download --help
